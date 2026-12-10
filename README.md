@@ -7,8 +7,7 @@
 
 # 🎬 Watch DukaanMitra in Action – 2-Minute Project Demo
 
-> **[▶️ Watch / Open Project Demo Video (`./tutorial.mp4`)](./tutorial.mp4)**  
-> *(Note: GitHub README Markdown does not render repository-relative `.mp4` files as inline HTML `<video>` players; clicking the link above opens [`./tutorial.mp4`](./tutorial.mp4) directly in the repository.)*
+> **▶️ [Watch Project Demo](https://youtu.be/crp6_iQCUTk)**
 
 This walkthrough video demonstrates the complete DukaanMitra platform end-to-end:
 
@@ -140,7 +139,7 @@ Add final submission assets here before judging:
 - **Assistant Chat, Shared Cart Offers & MCP Activity Inspector:** `docs/assets/assistant-mcp-inspector.png` *(placeholder — add screenshot)*
 - **Inventory, Batch Expiry & Promotions Panel:** `docs/assets/inventory-batches.png` *(placeholder — add screenshot)*
 - **Live Store ↔ Supplier Reorder Activity:** `docs/assets/reorder-activity.png` *(placeholder — add screenshot)*
-- **Demo Video (Repository File):** [Watch / Open `./tutorial.mp4`](./tutorial.mp4)
+- **Demo Video:** [Watch Project Demo](https://youtu.be/crp6_iQCUTk)
 
 ---
 
