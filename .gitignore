@@ -22,3 +22,7 @@ Thumbs.db
 coverage/
 playwright-report/
 test-results/
+
+# Local demo video files (hosted on YouTube)
+tutorial.mp4
+*.mp4
