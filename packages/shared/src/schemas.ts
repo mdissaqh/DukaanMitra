@@ -28,6 +28,15 @@ export const storeSettingsUpdateSchema = z.object({
   lowStockThreshold: z.number().int().min(1).max(100).optional(),
   defaultTaxRateBps: z.number().int().min(0).max(2800).optional(),
   defaultDiscountBps: z.number().int().min(0).max(5000).optional(),
+  nearExpiryOffersEnabled: z.boolean().optional(),
+  nearExpiryWindowDays: z.number().int().min(1).max(90).optional(),
+  nearExpiryMinCartPaise: z.number().int().min(0).max(1000000).optional(),
+  nearExpiryDefaultDiscountPct: z.number().int().min(1).max(90).optional(),
+  slowMovingOffersEnabled: z.boolean().optional(),
+  slowMovingWindowDays: z.number().int().min(1).max(365).optional(),
+  slowMovingMaxUnitsSold: z.number().int().min(0).max(1000).optional(),
+  slowMovingMinStock: z.number().int().min(1).max(10000).optional(),
+  slowMovingDefaultDiscountPct: z.number().int().min(1).max(90).optional(),
 });
 
 export type StoreSettingsUpdateInput = z.infer<typeof storeSettingsUpdateSchema>;

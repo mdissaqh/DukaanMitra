@@ -10,6 +10,7 @@ import {
   productAliases,
   productSubstitutions,
   inventory,
+  inventoryBatches,
   inventoryMovements,
   customers,
   customerPreferences,
@@ -571,6 +572,59 @@ async function seed() {
           reorderLevel: spec.reorderLevel,
           reorderQuantity: spec.reorderQty,
         });
+
+        if (spec.stockQty > 0) {
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const addDays = (d: number) => {
+            const dt = new Date(Date.now() + d * 86_400_000);
+            return dt.toISOString().slice(0, 10);
+          };
+
+          if (spec.sku === 'DM-BISC-002' && spec.stockQty >= 12) {
+            const nearQty = Math.min(8, spec.stockQty);
+            const freshQty = spec.stockQty - nearQty;
+            await tx.insert(inventoryBatches).values([
+              {
+                storeId: store.id,
+                productId: prod.id,
+                batchNumber: 'BATCH-NEAR-01',
+                quantityReceived: nearQty,
+                quantityAvailable: nearQty,
+                receivedDate: todayStr,
+                expiryDate: addDays(6),
+                status: 'active',
+                isOpeningStock: false,
+              },
+              ...(freshQty > 0
+                ? [
+                    {
+                      storeId: store.id,
+                      productId: prod.id,
+                      batchNumber: 'BATCH-FRESH-02',
+                      quantityReceived: freshQty,
+                      quantityAvailable: freshQty,
+                      receivedDate: todayStr,
+                      expiryDate: addDays(150),
+                      status: 'active',
+                      isOpeningStock: false,
+                    },
+                  ]
+                : []),
+            ]);
+          } else {
+            await tx.insert(inventoryBatches).values({
+              storeId: store.id,
+              productId: prod.id,
+              batchNumber: 'OPENING-STOCK',
+              quantityReceived: spec.stockQty,
+              quantityAvailable: spec.stockQty,
+              receivedDate: todayStr,
+              expiryDate: null,
+              status: 'active',
+              isOpeningStock: true,
+            });
+          }
+        }
 
         await tx.insert(inventoryMovements).values({
           storeId: store.id,

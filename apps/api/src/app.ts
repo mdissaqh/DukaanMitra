@@ -13,6 +13,8 @@ import { AnalyticsService } from './services/analytics.service.js';
 import { ProductImageService } from './services/image.service.js';
 import { ReorderAutomationService } from './services/reorder-automation.service.js';
 import { CartService } from './services/cart.service.js';
+import { BatchService } from './services/batch.service.js';
+import { PromotionService } from './services/promotion.service.js';
 import { McpObservabilityService } from './mcp/observability.js';
 import { createInventoryMcpServer } from './mcp/servers/inventory.mcp.js';
 import { createBillingMcpServer } from './mcp/servers/billing.mcp.js';
@@ -35,6 +37,7 @@ import { supplierRoutes } from './routes/suppliers.js';
 import { demoRoutes } from './routes/demo.js';
 import { sellersRoutes } from './routes/sellers.js';
 import { cartRoutes } from './routes/cart.js';
+import { promotionRoutes } from './routes/promotions.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -53,6 +56,8 @@ declare module 'fastify' {
       images: ProductImageService;
       reorderAutomation: ReorderAutomationService;
       cart: CartService;
+      batch: BatchService;
+      promotion: PromotionService;
     };
   }
 }
@@ -85,12 +90,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const socketService = new SocketService(app.server, corsOrigins, app.log, env.SESSION_SECRET);
   app.decorate('socketService', socketService);
 
+  const batchService = new BatchService(dbConn.db);
+  const promotionService = new PromotionService(dbConn.db);
   const inventoryService = new InventoryService(dbConn.db, socketService);
-  const billingService = new BillingService(dbConn.db, socketService);
+  const billingService = new BillingService(
+    dbConn.db,
+    socketService,
+    batchService,
+    promotionService,
+  );
   const customerService = new CustomerService(dbConn.db, socketService);
   const supplierService = new SupplierService(dbConn.db, socketService);
   supplierService.setInventoryService(inventoryService);
-  const cartService = new CartService(dbConn.db, socketService);
+  const cartService = new CartService(dbConn.db, socketService, promotionService);
   const analyticsService = new AnalyticsService(dbConn.db, env.GEMINI_MODEL, env.GEMINI_API_KEY);
   const imageService = new ProductImageService(dbConn.db, app.log, {
     pexelsApiKey: env.PEXELS_API_KEY,
@@ -133,6 +145,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     images: imageService,
     reorderAutomation: reorderAutomationService,
     cart: cartService,
+    batch: batchService,
+    promotion: promotionService,
   });
 
   const mcpObservability = new McpObservabilityService(dbConn.db, socketService, app.log);
@@ -154,7 +168,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   mountMcpServerRoute(
     app,
     '/mcp/inventory',
-    () => createInventoryMcpServer(inventoryService, mcpObservability),
+    () => createInventoryMcpServer(inventoryService, mcpObservability, promotionService),
     internalSecret,
   );
   mountMcpServerRoute(
@@ -217,6 +231,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       await v1.register(demoRoutes);
       await v1.register(sellersRoutes);
       await v1.register(cartRoutes);
+      await v1.register(promotionRoutes);
     },
     { prefix: '/api/v1' },
   );

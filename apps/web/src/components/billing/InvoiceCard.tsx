@@ -23,6 +23,7 @@ export interface InvoiceCardData {
     subtotalPaise: number;
     taxPaise: number;
     discountPaise: number;
+    promoSavingsPaise?: number;
     totalPaise: number;
     paymentStatus: string;
     paymentMethod: string | null;
@@ -38,6 +39,10 @@ export interface InvoiceCardData {
     unit: string;
     quantity: number;
     unitPricePaise: number;
+    originalUnitPricePaise?: number | null;
+    promoDiscountPaise?: number;
+    finalUnitPricePaise?: number | null;
+    promotionType?: string | null;
     taxPaise: number;
     lineTotalPaise: number;
     imageUrl?: string | null;
@@ -157,7 +162,21 @@ function InvoiceDocumentBody({
                   {item.quantity} {item.unit}
                 </td>
                 <td className="py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                  {formatInr(item.unitPricePaise)}
+                  {(item.promoDiscountPaise ?? 0) > 0 && item.originalUnitPricePaise ? (
+                    <div className="flex flex-col items-end">
+                      <span className="line-through text-[10px] text-muted-foreground">
+                        {formatInr(item.originalUnitPricePaise)}
+                      </span>
+                      <span className="font-semibold text-foreground">
+                        {formatInr(item.finalUnitPricePaise ?? item.unitPricePaise)}
+                      </span>
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                        -{formatInr(item.promoDiscountPaise ?? 0)}
+                      </span>
+                    </div>
+                  ) : (
+                    formatInr(item.unitPricePaise)
+                  )}
                 </td>
                 <td className="py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-muted-foreground">
                   {formatInr(item.taxPaise)}
@@ -177,6 +196,14 @@ function InvoiceDocumentBody({
           <span>Subtotal</span>
           <span className="font-mono tabular-nums">{formatInr(data.bill.subtotalPaise)}</span>
         </div>
+        {(data.bill.promoSavingsPaise ?? 0) > 0 && (
+          <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-medium">
+            <span>Promotional Savings</span>
+            <span className="font-mono tabular-nums">
+              -{formatInr(data.bill.promoSavingsPaise ?? 0)}
+            </span>
+          </div>
+        )}
         {data.bill.discountPaise > 0 && (
           <div className="flex justify-between text-success">
             <span>Discount</span>

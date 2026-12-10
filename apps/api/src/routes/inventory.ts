@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   inventory,
+  inventoryBatches,
   inventoryMovements,
   productAliases,
   productCategories,
@@ -13,7 +14,12 @@ import {
   suppliers,
   auditLogs,
 } from '@dukaanmitra/database';
-import { productUnitSchema } from '@dukaanmitra/shared';
+import {
+  createBatchSchema,
+  daysUntilExpiryKolkata,
+  getKolkataTodayDateString,
+  productUnitSchema,
+} from '@dukaanmitra/shared';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 
@@ -31,6 +37,9 @@ const createProductSchema = z.object({
   reorderQuantity: z.number().int().min(1).default(20),
   supplierId: z.string().uuid().optional(),
   aliases: z.array(z.string().min(1)).optional(),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').nullable().optional(),
+  batchNumber: z.string().max(60).optional(),
+  costPricePaise: z.number().int().min(0).optional(),
 });
 
 const updateProductSchema = z.object({
@@ -46,6 +55,9 @@ const updateProductSchema = z.object({
 const adjustInventorySchema = z.object({
   deltaQuantity: z.number().int().refine((v) => v !== 0, 'Must be non-zero'),
   reason: z.string().min(2).max(200),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').nullable().optional(),
+  batchNumber: z.string().max(60).optional(),
+  costPricePaise: z.number().int().min(0).optional(),
 });
 
 export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
@@ -60,10 +72,11 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/inventory', { preHandler: [requireAuth] }, async (request) => {
     const storeId = request.sessionUser!.storeId;
-    const { query = '', categoryId, lowStockOnly } = request.query as {
+    const { query = '', categoryId, lowStockOnly, filter } = request.query as {
       query?: string;
       categoryId?: string;
       lowStockOnly?: string;
+      filter?: 'all' | 'near_expiry' | 'expired' | 'slow_moving' | 'active_offers';
     };
 
     let items = await app.services.inventory.searchProducts({
@@ -106,12 +119,85 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const enrichedItems = items.map((item) => ({
-      ...item,
-      supplierId: supplierMap.get(item.productId)?.supplierId ?? null,
-      supplierName: supplierMap.get(item.productId)?.supplierName ?? null,
-      supplierPhone: supplierMap.get(item.productId)?.supplierPhone ?? null,
-    }));
+    const [promoSnap, promoEval] = await Promise.all([
+      app.services.promotion.getStorePromotionSnapshot({ storeId }),
+      app.services.promotion.evaluateCartPromotions({ storeId, items: [] }),
+    ]);
+
+    const batchesByProduct = new Map<string, typeof promoSnap.batchRows>();
+    for (const b of promoSnap.batchRows) {
+      const arr = batchesByProduct.get(b.productId) ?? [];
+      arr.push(b);
+      batchesByProduct.set(b.productId, arr);
+    }
+
+    const nearOfferMap = new Map(promoEval.nearExpiryOffers.map((o) => [o.productId, o]));
+    const slowOfferMap = new Map(promoEval.slowMovingOffers.map((o) => [o.productId, o]));
+
+    let enrichedItems = items.map((item) => {
+      const pBatches = (batchesByProduct.get(item.productId) ?? []).map((b) => {
+        const exp = b.expiryDate ? String(b.expiryDate).slice(0, 10) : null;
+        const daysRemaining = exp ? daysUntilExpiryKolkata(exp, promoSnap.today) : null;
+        const isExpired = daysRemaining !== null && daysRemaining < 0;
+        const isNearExpiry =
+          daysRemaining !== null &&
+          daysRemaining >= 0 &&
+          daysRemaining <= promoSnap.store.nearExpiryWindowDays &&
+          b.quantityAvailable > 0;
+        return {
+          id: b.id,
+          batchNumber: b.batchNumber,
+          quantityReceived: b.quantityReceived,
+          quantityAvailable: b.quantityAvailable,
+          receivedDate: String(b.receivedDate).slice(0, 10),
+          expiryDate: exp,
+          daysRemaining,
+          isExpired,
+          isNearExpiry,
+          status: isExpired ? 'expired' : b.quantityAvailable <= 0 ? 'depleted' : b.status,
+          isOpeningStock: b.isOpeningStock,
+        };
+      });
+
+      const activeExpBatches = pBatches.filter(
+        (b) => !b.isExpired && b.quantityAvailable > 0 && b.expiryDate !== null,
+      );
+      const nearestExp = activeExpBatches[0] ?? null;
+      const expiredBatches = pBatches.filter((b) => b.isExpired && b.quantityAvailable > 0);
+      const nearExpiryBatches = pBatches.filter((b) => b.isNearExpiry);
+      const nearOffer = nearOfferMap.get(item.productId);
+      const slowOffer = slowOfferMap.get(item.productId);
+
+      return {
+        ...item,
+        supplierId: supplierMap.get(item.productId)?.supplierId ?? null,
+        supplierName: supplierMap.get(item.productId)?.supplierName ?? null,
+        supplierPhone: supplierMap.get(item.productId)?.supplierPhone ?? null,
+        batches: pBatches,
+        nearestExpiryDate: nearestExp?.expiryDate ?? null,
+        nearestExpiryDaysRemaining: nearestExp?.daysRemaining ?? null,
+        nearExpiryBatchCount: nearExpiryBatches.length,
+        expiredBatchCount: expiredBatches.length,
+        expiredQty: expiredBatches.reduce((s, b) => s + b.quantityAvailable, 0),
+        isSlowMoving: promoSnap.slowMovingByProduct.has(item.productId),
+        activePromoPricePaise: nearOffer?.promoPricePaise ?? slowOffer?.promoPricePaise ?? null,
+        activePromoType: nearOffer
+          ? ('near_expiry' as const)
+          : slowOffer
+            ? ('slow_moving' as const)
+            : null,
+      };
+    });
+
+    if (filter === 'near_expiry') {
+      enrichedItems = enrichedItems.filter((i) => i.nearExpiryBatchCount > 0);
+    } else if (filter === 'expired') {
+      enrichedItems = enrichedItems.filter((i) => i.expiredBatchCount > 0);
+    } else if (filter === 'slow_moving') {
+      enrichedItems = enrichedItems.filter((i) => i.isSlowMoving);
+    } else if (filter === 'active_offers') {
+      enrichedItems = enrichedItems.filter((i) => i.activePromoType !== null);
+    }
 
     const summary = await app.services.inventory.getInventorySummary({ storeId });
     return { items: enrichedItems, summary };
@@ -153,11 +239,34 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
         });
 
         if (data.initialStock > 0) {
+          const today = getKolkataTodayDateString();
+          const exp = data.expiryDate ? data.expiryDate.slice(0, 10) : null;
+          const isExpired = exp !== null && daysUntilExpiryKolkata(exp, today) < 0;
+          await tx.insert(inventoryBatches).values({
+            storeId,
+            productId: prod!.id,
+            batchNumber:
+              data.batchNumber?.trim() ||
+              `INIT-${Date.now().toString(36).toUpperCase().slice(-6)}`,
+            quantityReceived: data.initialStock,
+            quantityAvailable: data.initialStock,
+            receivedDate: today,
+            expiryDate: exp,
+            costPricePaise: data.costPricePaise ?? null,
+            status: isExpired ? 'expired' : 'active',
+            isOpeningStock: false,
+          });
+          if (isExpired) {
+            await tx
+              .update(inventory)
+              .set({ quantityOnHand: 0 })
+              .where(and(eq(inventory.storeId, storeId), eq(inventory.productId, prod!.id)));
+          }
           await tx.insert(inventoryMovements).values({
             storeId,
             productId: prod!.id,
             deltaQuantity: data.initialStock,
-            balanceAfter: data.initialStock,
+            balanceAfter: isExpired ? 0 : data.initialStock,
             reason: 'restock',
             referenceType: 'initial_creation',
           });
@@ -350,9 +459,46 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
         reason: parsed.data.reason,
         actorId: request.sessionUser!.userId,
         actorRole: request.sessionUser!.role,
+        expiryDate: parsed.data.expiryDate,
+        batchNumber: parsed.data.batchNumber,
+        costPricePaise: parsed.data.costPricePaise,
       });
 
       return { adjustment: result };
+    },
+  );
+
+  app.get(
+    '/inventory/:productId/batches',
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const { productId } = request.params as { productId: string };
+      const storeId = request.sessionUser!.storeId;
+      const batches = await app.services.batch.listBatches({ storeId, productId });
+      return { batches };
+    },
+  );
+
+  app.post(
+    '/inventory/:productId/batches',
+    { preHandler: [requireAuth, requireRole('owner', 'manager', 'staff')] },
+    async (request) => {
+      const { productId } = request.params as { productId: string };
+      const parsed = createBatchSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw new ValidationError('Invalid batch payload', parsed.error.flatten());
+      }
+      const created = await app.services.batch.addBatch({
+        storeId: request.sessionUser!.storeId,
+        productId,
+        quantity: parsed.data.quantity,
+        batchNumber: parsed.data.batchNumber,
+        receivedDate: parsed.data.receivedDate,
+        expiryDate: parsed.data.expiryDate,
+        costPricePaise: parsed.data.costPricePaise,
+        actorId: request.sessionUser!.userId,
+      });
+      return created;
     },
   );
 

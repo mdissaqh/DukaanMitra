@@ -1,12 +1,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { InventoryService } from '../../services/inventory.service.js';
+import type { PromotionService } from '../../services/promotion.service.js';
 import type { McpObservabilityService } from '../observability.js';
 import { mcpErrorResult, mcpJsonResult } from './helpers.js';
 
 export function createInventoryMcpServer(
   inventoryService: InventoryService,
   observability: McpObservabilityService,
+  promotionService?: PromotionService,
 ): McpServer {
   const server = new McpServer({
     name: 'dukaanmitra-inventory-mcp',
@@ -38,6 +40,28 @@ export function createInventoryMcpServer(
           (res) => ({ count: res.length }),
           () => inventoryService.searchProducts(args),
         );
+        if (promotionService && products.length > 0) {
+          const evalRes = await promotionService.evaluateCartPromotions({
+            storeId: args.storeId,
+            items: [],
+          });
+          const nearMap = new Map(evalRes.nearExpiryOffers.map((o) => [o.productId, o]));
+          const slowMap = new Map(evalRes.slowMovingOffers.map((o) => [o.productId, o]));
+          const enriched = products.map((p) => {
+            const near = nearMap.get(p.productId);
+            const slow = slowMap.get(p.productId);
+            const offer = near ?? slow ?? null;
+            return {
+              ...p,
+              activePromoType: offer?.promotionType ?? null,
+              activePromoPricePaise: offer?.promoPricePaise ?? null,
+              promoSavingsPaise: offer?.savingsPaise ?? 0,
+              promoMinCartPaise: offer?.minCartSubtotalPaise ?? 0,
+              nearestExpiryDate: near?.expiryDate ?? null,
+            };
+          });
+          return mcpJsonResult({ products: enriched });
+        }
         return mcpJsonResult({ products });
       } catch (err) {
         return mcpErrorResult(err);

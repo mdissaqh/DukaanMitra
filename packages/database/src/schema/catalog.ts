@@ -5,6 +5,7 @@ import {
   integer,
   boolean,
   timestamp,
+  date,
   jsonb,
   uniqueIndex,
   index,
@@ -166,5 +167,68 @@ export const inventoryMovements = pgTable(
   (table) => [
     index('inventory_movements_store_product_idx').on(table.storeId, table.productId, table.createdAt),
     check('inventory_movements_balance_non_negative', sql`${table.balanceAfter} >= 0`),
+  ],
+);
+
+export const inventoryBatches = pgTable(
+  'inventory_batches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    batchNumber: text('batch_number'),
+    quantityReceived: integer('quantity_received').notNull(),
+    quantityAvailable: integer('quantity_available').notNull(),
+    receivedDate: date('received_date').notNull().defaultNow(),
+    expiryDate: date('expiry_date'), // YYYY-MM-DD date-only; null = non-expiring or opening stock
+    costPricePaise: integer('cost_price_paise'),
+    status: text('status').notNull().default('active'), // 'active' | 'expired' | 'depleted'
+    isOpeningStock: boolean('is_opening_stock').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('inventory_batches_store_product_idx').on(table.storeId, table.productId),
+    index('inventory_batches_store_expiry_idx').on(table.storeId, table.expiryDate),
+    index('inventory_batches_store_status_idx').on(table.storeId, table.status),
+    check('inventory_batches_qty_received_non_negative', sql`${table.quantityReceived} >= 0`),
+    check('inventory_batches_qty_available_non_negative', sql`${table.quantityAvailable} >= 0`),
+    check(
+      'inventory_batches_available_lte_received',
+      sql`${table.quantityAvailable} <= ${table.quantityReceived}`,
+    ),
+  ],
+);
+
+export const promotions = pgTable(
+  'promotions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    promotionType: text('promotion_type').notNull(), // 'near_expiry' | 'slow_moving'
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'cascade' }),
+    batchId: uuid('batch_id').references(() => inventoryBatches.id, { onDelete: 'cascade' }),
+    discountType: text('discount_type').notNull().default('percentage'), // 'percentage' | 'fixed_price'
+    discountValue: integer('discount_value').notNull(), // percentage (1..90) OR promotional unit price in paise
+    minCartSubtotalPaise: integer('min_cart_subtotal_paise').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    priority: integer('priority').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('promotions_store_type_active_idx').on(table.storeId, table.promotionType, table.isActive),
+    index('promotions_store_product_idx').on(table.storeId, table.productId),
+    check('promotions_discount_value_positive', sql`${table.discountValue} > 0`),
+    check('promotions_min_cart_non_negative', sql`${table.minCartSubtotalPaise} >= 0`),
   ],
 );

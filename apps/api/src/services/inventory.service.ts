@@ -9,6 +9,7 @@ import {
   productAliases,
   productSubstitutions,
   inventory,
+  inventoryBatches,
   inventoryMovements,
   lowStockAlerts,
   auditLogs,
@@ -16,9 +17,16 @@ import {
   purchaseOrderItems,
   type Database,
 } from '@dukaanmitra/database';
-import { DEFAULT_LOW_STOCK_THRESHOLD, SOCKET_EVENTS, type UserRole } from '@dukaanmitra/shared';
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  SOCKET_EVENTS,
+  daysUntilExpiryKolkata,
+  getKolkataTodayDateString,
+  type UserRole,
+} from '@dukaanmitra/shared';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import type { SocketService } from '../realtime/socket.js';
+import { BatchService } from './batch.service.js';
 
 function levenshtein(a: string, b: string): number {
   const m = a.length;
@@ -495,6 +503,9 @@ export class InventoryService {
     reason: string;
     actorId: string;
     actorRole: UserRole;
+    expiryDate?: string | null;
+    batchNumber?: string;
+    costPricePaise?: number;
   }) {
     if (!['owner', 'manager', 'staff'].includes(params.actorRole)) {
       throw new ForbiddenError('Not authorized to adjust inventory');
@@ -525,17 +536,52 @@ export class InventoryService {
 
       if (!prod) throw new NotFoundError('Product not found');
 
-      const newQty = inv.quantityOnHand + params.deltaQuantity;
+      const batchService = new BatchService(this.db);
+      let newQty = inv.quantityOnHand + params.deltaQuantity;
       if (newQty < 0) {
         throw new ConflictError(
           `Cannot adjust stock below 0 (current: ${inv.quantityOnHand}, delta: ${params.deltaQuantity})`,
         );
       }
 
-      await tx
-        .update(inventory)
-        .set({ quantityOnHand: newQty, updatedAt: new Date() })
-        .where(eq(inventory.id, inv.id));
+      if (params.deltaQuantity > 0) {
+        const today = getKolkataTodayDateString();
+        const exp = params.expiryDate ? params.expiryDate.slice(0, 10) : null;
+        const isExpired = exp !== null && daysUntilExpiryKolkata(exp, today) < 0;
+        await tx.insert(inventoryBatches).values({
+          storeId: params.storeId,
+          productId: params.productId,
+          batchNumber:
+            params.batchNumber?.trim() ||
+            `ADJ-${Date.now().toString(36).toUpperCase().slice(-6)}`,
+          quantityReceived: params.deltaQuantity,
+          quantityAvailable: params.deltaQuantity,
+          receivedDate: today,
+          expiryDate: exp,
+          costPricePaise: params.costPricePaise ?? null,
+          status: isExpired ? 'expired' : 'active',
+          isOpeningStock: false,
+        });
+        newQty = await batchService.syncInventoryFromBatches(tx, {
+          storeId: params.storeId,
+          productId: params.productId,
+          referenceDate: today,
+        });
+      } else {
+        const fefo = await batchService.allocateBatchesFEFO(tx, {
+          storeId: params.storeId,
+          productId: params.productId,
+          quantity: Math.abs(params.deltaQuantity),
+        });
+        if (fefo.remainingSellable >= 0) {
+          newQty = fefo.remainingSellable;
+        } else {
+          await tx
+            .update(inventory)
+            .set({ quantityOnHand: newQty, updatedAt: new Date() })
+            .where(eq(inventory.id, inv.id));
+        }
+      }
 
       await tx.insert(inventoryMovements).values({
         storeId: params.storeId,

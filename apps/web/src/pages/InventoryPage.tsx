@@ -3,12 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Package, Plus, Search, SlidersHorizontal, History, Image as ImageIcon, Truck } from 'lucide-react';
+import { Package, Plus, Search, SlidersHorizontal, History, Image as ImageIcon, Truck, Clock, Layers, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatInr, formatUnitLabel, PRODUCT_UNITS, type ProductUnit } from '@dukaanmitra/shared';
 import { apiFetch } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { ProductImage } from '@/components/products/ProductImage';
+import { PromotionsPanel } from '@/components/inventory/PromotionsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -22,6 +23,20 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+
+interface InventoryBatchView {
+  id: string;
+  batchNumber: string | null;
+  quantityReceived: number;
+  quantityAvailable: number;
+  receivedDate: string;
+  expiryDate: string | null;
+  daysRemaining: number | null;
+  isExpired: boolean;
+  isNearExpiry: boolean;
+  status: string;
+  isOpeningStock: boolean;
+}
 
 interface InventoryItem {
   productId: string;
@@ -42,6 +57,15 @@ interface InventoryItem {
   supplierId?: string | null;
   supplierName?: string | null;
   supplierPhone?: string | null;
+  batches?: InventoryBatchView[];
+  nearestExpiryDate?: string | null;
+  nearestExpiryDaysRemaining?: number | null;
+  nearExpiryBatchCount?: number;
+  expiredBatchCount?: number;
+  expiredQty?: number;
+  isSlowMoving?: boolean;
+  activePromoPricePaise?: number | null;
+  activePromoType?: 'near_expiry' | 'slow_moving' | null;
 }
 
 const addProductFormSchema = z.object({
@@ -55,6 +79,8 @@ const addProductFormSchema = z.object({
   gstRatePercent: z.coerce.number().min(0).max(28).default(0),
   initialStock: z.coerce.number().int().min(0).default(10),
   reorderLevel: z.coerce.number().int().min(0).default(5),
+  expiryDate: z.string().optional(),
+  batchNumber: z.string().optional(),
 });
 
 type AddProductFormValues = z.infer<typeof addProductFormSchema>;
@@ -64,11 +90,19 @@ export function InventoryPage() {
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [promoFilter, setPromoFilter] = useState<'all' | 'near_expiry' | 'expired' | 'slow_moving' | 'active_offers'>('all');
+  const [activeView, setActiveView] = useState<'inventory' | 'promotions'>('inventory');
 
   const [addOpen, setAddOpen] = useState(false);
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null);
   const [adjustDelta, setAdjustDelta] = useState('5');
   const [adjustReason, setAdjustReason] = useState('Manual restock');
+  const [adjustExpiryDate, setAdjustExpiryDate] = useState('');
+  const [adjustBatchNumber, setAdjustBatchNumber] = useState('');
+  const [batchItem, setBatchItem] = useState<InventoryItem | null>(null);
+  const [newBatchQty, setNewBatchQty] = useState('10');
+  const [newBatchNumber, setNewBatchNumber] = useState('');
+  const [newBatchExpiry, setNewBatchExpiry] = useState('');
   const [historyItem, setHistoryItem] = useState<InventoryItem | null>(null);
   const [supplierItem, setSupplierItem] = useState<InventoryItem | null>(null);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
@@ -105,12 +139,13 @@ export function InventoryPage() {
   });
 
   const { data, isLoading } = useQuery({
-    queryKey: queryKeys.inventory({ query: search, categoryId, lowStockOnly }),
+    queryKey: [...queryKeys.inventory({ query: search, categoryId, lowStockOnly }), promoFilter],
     queryFn: () => {
       const qs = new URLSearchParams();
       if (search) qs.set('query', search);
       if (categoryId) qs.set('categoryId', categoryId);
       if (lowStockOnly) qs.set('lowStockOnly', 'true');
+      if (promoFilter !== 'all') qs.set('filter', promoFilter);
       return apiFetch<{
         items: InventoryItem[];
         summary: {
@@ -122,6 +157,28 @@ export function InventoryPage() {
         };
       }>(`/inventory?${qs.toString()}`);
     },
+  });
+
+  const addBatchMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/inventory/${batchItem!.productId}/batches`, {
+        method: 'POST',
+        body: JSON.stringify({
+          quantity: Number(newBatchQty),
+          batchNumber: newBatchNumber.trim() || undefined,
+          expiryDate: newBatchExpiry.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      toast.success('Batch added to inventory');
+      setNewBatchQty('10');
+      setNewBatchNumber('');
+      setNewBatchExpiry('');
+      setBatchItem(null);
+      void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['promotions'] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to add batch'),
   });
 
   const { data: movementsData } = useQuery({
@@ -170,6 +227,8 @@ export function InventoryPage() {
           gstRateBps: Math.round(vals.gstRatePercent * 100),
           initialStock: vals.initialStock,
           reorderLevel: vals.reorderLevel,
+          expiryDate: vals.expiryDate?.trim() || null,
+          batchNumber: vals.batchNumber?.trim() || undefined,
         }),
       }),
     onSuccess: () => {
@@ -188,12 +247,17 @@ export function InventoryPage() {
         body: JSON.stringify({
           deltaQuantity: Number(adjustDelta),
           reason: adjustReason,
+          expiryDate: adjustExpiryDate.trim() || null,
+          batchNumber: adjustBatchNumber.trim() || undefined,
         }),
       }),
     onSuccess: () => {
       toast.success('Stock updated');
       setAdjustItem(null);
+      setAdjustExpiryDate('');
+      setAdjustBatchNumber('');
       void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['promotions'] });
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Adjustment failed'),
   });
@@ -221,7 +285,21 @@ export function InventoryPage() {
               : 'Manage products, Hindi/Hinglish aliases, and stock levels'}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant={activeView === 'inventory' ? 'default' : 'outline'}
+            onClick={() => setActiveView('inventory')}
+          >
+            <Layers className="h-4 w-4" />
+            Inventory &amp; Batches
+          </Button>
+          <Button
+            variant={activeView === 'promotions' ? 'default' : 'outline'}
+            onClick={() => setActiveView('promotions')}
+          >
+            <Sparkles className="h-4 w-4" />
+            Promotions &amp; Rules
+          </Button>
           <Button
             variant="outline"
             onClick={() => enrichImagesMutation.mutate()}
@@ -237,7 +315,34 @@ export function InventoryPage() {
         </div>
       </div>
 
+      {activeView === 'promotions' ? (
+        <PromotionsPanel products={data?.items ?? []} />
+      ) : (
+        <>
       {/* Filters */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'All Products' },
+              { id: 'near_expiry', label: 'Near Expiry' },
+              { id: 'expired', label: 'Expired' },
+              { id: 'slow_moving', label: 'Slow Moving' },
+              { id: 'active_offers', label: 'Active Offers' },
+            ] as const
+          ).map((f) => (
+            <Button
+              key={f.id}
+              type="button"
+              size="sm"
+              variant={promoFilter === f.id ? 'default' : 'outline'}
+              className="h-7 text-xs"
+              onClick={() => setPromoFilter(f.id)}
+            >
+              {f.label}
+            </Button>
+          ))}
+        </div>
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -266,6 +371,7 @@ export function InventoryPage() {
         >
           Low Stock Only
         </Button>
+      </div>
       </div>
 
       {/* Table */}
@@ -317,6 +423,29 @@ export function InventoryPage() {
                             )}
                           </div>
                           <div className="text-xs font-mono text-muted-foreground">{item.sku}</div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {(item.nearExpiryBatchCount ?? 0) > 0 && (
+                              <Badge variant="warning" className="text-[10px]">
+                                <Clock className="h-2.5 w-2.5 mr-1" />
+                                Near Expiry ({item.nearestExpiryDaysRemaining}d)
+                              </Badge>
+                            )}
+                            {(item.expiredBatchCount ?? 0) > 0 && (
+                              <Badge variant="destructive" className="text-[10px]">
+                                Expired ({item.expiredQty})
+                              </Badge>
+                            )}
+                            {item.isSlowMoving && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                Slow Moving
+                              </Badge>
+                            )}
+                            {item.activePromoPricePaise != null && (
+                              <Badge variant="success" className="text-[10px]">
+                                Offer {formatInr(item.activePromoPricePaise)}
+                              </Badge>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </TableCell>
@@ -356,6 +485,14 @@ export function InventoryPage() {
                       <Button
                         size="sm"
                         variant="outline"
+                        onClick={() => setBatchItem(item)}
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        Batches ({item.batches?.length ?? 0})
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
                         onClick={() => {
                           setSupplierItem(item);
                           setSelectedSupplierId(
@@ -389,6 +526,8 @@ export function InventoryPage() {
           </Table>
         </CardContent>
       </Card>
+        </>
+      )}
 
       {/* Add Product Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
@@ -450,6 +589,16 @@ export function InventoryPage() {
                 <Input className="mt-1" type="number" {...register('initialStock')} />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium">Batch Number (optional)</label>
+                <Input className="mt-1" placeholder="BATCH-01" {...register('batchNumber')} />
+              </div>
+              <div>
+                <label className="text-xs font-medium">Expiry Date (optional)</label>
+                <Input className="mt-1" type="date" {...register('expiryDate')} />
+              </div>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
                 Cancel
@@ -489,6 +638,38 @@ export function InventoryPage() {
                 onChange={(e) => setAdjustReason(e.target.value)}
               />
             </div>
+            {Number(adjustDelta) > 0 && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium">Batch Number (optional)</label>
+                  <Input
+                    className="mt-1"
+                    placeholder="BATCH-NEW"
+                    value={adjustBatchNumber}
+                    onChange={(e) => setAdjustBatchNumber(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium">Expiry Date (optional)</label>
+                  <Input
+                    className="mt-1"
+                    type="date"
+                    value={adjustExpiryDate}
+                    onChange={(e) => setAdjustExpiryDate(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium">Batch Number (optional)</label>
+                <Input className="mt-1" placeholder="BATCH-01" {...register('batchNumber')} />
+              </div>
+              <div>
+                <label className="text-xs font-medium">Expiry Date (optional)</label>
+                <Input className="mt-1" type="date" {...register('expiryDate')} />
+              </div>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setAdjustItem(null)}>
                 Cancel
@@ -498,6 +679,105 @@ export function InventoryPage() {
                 disabled={adjustMutation.isPending || !adjustReason.trim()}
               >
                 Apply Adjustment
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Batches & Expiry Dialog */}
+      <Dialog open={Boolean(batchItem)} onOpenChange={() => setBatchItem(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{batchItem?.name} — Batches &amp; Expiry</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 pt-2 text-xs">
+            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+              {batchItem?.batches?.length ? (
+                batchItem.batches.map((b) => (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                  >
+                    <div>
+                      <p className="font-medium font-mono">
+                        {b.batchNumber ?? 'OPENING-STOCK'}
+                        {b.isOpeningStock ? ' (Opening)' : ''}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {b.expiryDate
+                          ? `Expiry: ${b.expiryDate}${
+                              b.daysRemaining !== null
+                                ? b.daysRemaining < 0
+                                  ? ` (${Math.abs(b.daysRemaining)}d expired)`
+                                  : b.daysRemaining === 0
+                                    ? ' (Expires today)'
+                                    : ` (${b.daysRemaining}d remaining)`
+                                : ''
+                            }`
+                          : 'No expiry date'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold">
+                        {b.quantityAvailable}/{b.quantityReceived}
+                      </span>
+                      {b.isExpired ? (
+                        <Badge variant="destructive">Expired</Badge>
+                      ) : b.isNearExpiry ? (
+                        <Badge variant="warning">Near Expiry</Badge>
+                      ) : b.quantityAvailable <= 0 ? (
+                        <Badge variant="secondary">Depleted</Badge>
+                      ) : (
+                        <Badge variant="success">Active</Badge>
+                      )}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="text-muted-foreground">No batch records for this product.</p>
+              )}
+            </div>
+
+            <div className="border-t pt-3 space-y-2">
+              <p className="font-semibold">Add New Batch / Restock</p>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-muted-foreground">Quantity</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={newBatchQty}
+                    onChange={(e) => setNewBatchQty(e.target.value)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted-foreground">Batch #</label>
+                  <Input
+                    placeholder="BATCH-01"
+                    value={newBatchNumber}
+                    onChange={(e) => setNewBatchNumber(e.target.value)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-muted-foreground">Expiry Date</label>
+                  <Input
+                    type="date"
+                    value={newBatchExpiry}
+                    onChange={(e) => setNewBatchExpiry(e.target.value)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
+              </div>
+              <Button
+                size="sm"
+                disabled={addBatchMutation.isPending || Number(newBatchQty) <= 0}
+                onClick={() => addBatchMutation.mutate()}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" />
+                Add Batch
               </Button>
             </div>
           </div>

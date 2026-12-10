@@ -18,6 +18,11 @@ import {
 } from '@dukaanmitra/shared';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import type { SocketService } from '../realtime/socket.js';
+import {
+  PromotionService,
+  type CartPromotionsEvaluation,
+  type EvaluatedOfferCard,
+} from './promotion.service.js';
 
 export interface CartItemView {
   productId: string;
@@ -29,6 +34,12 @@ export interface CartItemView {
   imageUrls?: string[];
   quantity: number;
   unitPricePaise: number;
+  originalUnitPricePaise: number;
+  promoDiscountPerUnitPaise: number;
+  totalPromoDiscountPaise: number;
+  finalUnitPricePaise: number;
+  promotionType: 'near_expiry' | 'slow_moving' | null;
+  promotionName: string | null;
   gstRateBps: number;
   taxPaise: number;
   lineTotalPaise: number;
@@ -45,14 +56,28 @@ export interface CartView {
   subtotalPaise: number;
   taxPaise: number;
   discountPaise: number;
+  promoSavingsPaise: number;
   totalPaise: number;
+  promotions: {
+    qualifyingSubtotalPaise: number;
+    nearExpiryMinCartPaise: number;
+    nearExpiryUnlocked: boolean;
+    amountToUnlockPaise: number;
+    nearExpiryOffers: EvaluatedOfferCard[];
+    slowMovingOffers: EvaluatedOfferCard[];
+  };
 }
 
 export class CartService {
+  private readonly promotionService: PromotionService;
+
   constructor(
     private readonly db: Database,
     private readonly socketService: SocketService,
-  ) {}
+    promotionService?: PromotionService,
+  ) {
+    this.promotionService = promotionService ?? new PromotionService(db);
+  }
 
   async getCart(params: { storeId: string; conversationId: string }): Promise<CartView> {
     const [draft] = await this.db
@@ -69,6 +94,10 @@ export class CartService {
       .limit(1);
 
     if (!draft) {
+      const emptyEval = await this.promotionService.evaluateCartPromotions({
+        storeId: params.storeId,
+        items: [],
+      });
       return {
         orderId: null,
         orderNumber: null,
@@ -77,7 +106,16 @@ export class CartService {
         subtotalPaise: 0,
         taxPaise: 0,
         discountPaise: 0,
+        promoSavingsPaise: 0,
         totalPaise: 0,
+        promotions: {
+          qualifyingSubtotalPaise: emptyEval.qualifyingSubtotalPaise,
+          nearExpiryMinCartPaise: emptyEval.nearExpiryMinCartPaise,
+          nearExpiryUnlocked: emptyEval.nearExpiryUnlocked,
+          amountToUnlockPaise: emptyEval.amountToUnlockPaise,
+          nearExpiryOffers: emptyEval.nearExpiryOffers,
+          slowMovingOffers: emptyEval.slowMovingOffers,
+        },
       };
     }
 
@@ -101,7 +139,29 @@ export class CartService {
       .innerJoin(inventory, eq(inventory.productId, products.id))
       .where(and(eq(orderItems.storeId, params.storeId), eq(orderItems.orderId, draft.id)));
 
+    const promoEval: CartPromotionsEvaluation = await this.promotionService.evaluateCartPromotions({
+      storeId: params.storeId,
+      items: rows.map((r) => ({ productId: r.productId, quantity: r.quantity })),
+    });
+    const promoLineMap = new Map(promoEval.lines.map((l) => [l.productId, l]));
+
     const items: CartItemView[] = rows.map((r) => {
+      const pLine = promoLineMap.get(r.productId);
+      if (pLine) {
+        return {
+          ...r,
+          unitPricePaise: pLine.finalUnitPricePaise,
+          originalUnitPricePaise: pLine.originalUnitPricePaise,
+          promoDiscountPerUnitPaise: pLine.promoDiscountPerUnitPaise,
+          totalPromoDiscountPaise: pLine.totalPromoDiscountPaise,
+          finalUnitPricePaise: pLine.finalUnitPricePaise,
+          promotionType: pLine.promotionType,
+          promotionName: pLine.promotionName,
+          taxPaise: pLine.taxPaise,
+          lineTotalPaise: pLine.lineTotalPaise,
+          exceedsStock: r.quantity > r.availableQty,
+        };
+      }
       const calc = calculateLineTotals({
         unitPricePaise: r.unitPricePaise,
         quantity: r.quantity,
@@ -109,6 +169,12 @@ export class CartService {
       });
       return {
         ...r,
+        originalUnitPricePaise: r.unitPricePaise,
+        promoDiscountPerUnitPaise: 0,
+        totalPromoDiscountPaise: 0,
+        finalUnitPricePaise: r.unitPricePaise,
+        promotionType: null,
+        promotionName: null,
         taxPaise: calc.taxPaise,
         lineTotalPaise: calc.lineTotalPaise,
         exceedsStock: r.quantity > r.availableQty,
@@ -117,7 +183,8 @@ export class CartService {
 
     const summary = calculateOrderSummary(
       items.map((i) => ({
-        subtotalPaise: i.unitPricePaise * i.quantity,
+        subtotalPaise:
+          i.originalUnitPricePaise * i.quantity - i.totalPromoDiscountPaise,
         taxPaise: i.taxPaise,
         lineTotalPaise: i.lineTotalPaise,
       })),
@@ -130,6 +197,15 @@ export class CartService {
       status: draft.status,
       items,
       ...summary,
+      promoSavingsPaise: promoEval.totalPromoSavingsPaise,
+      promotions: {
+        qualifyingSubtotalPaise: promoEval.qualifyingSubtotalPaise,
+        nearExpiryMinCartPaise: promoEval.nearExpiryMinCartPaise,
+        nearExpiryUnlocked: promoEval.nearExpiryUnlocked,
+        amountToUnlockPaise: promoEval.amountToUnlockPaise,
+        nearExpiryOffers: promoEval.nearExpiryOffers,
+        slowMovingOffers: promoEval.slowMovingOffers,
+      },
     };
   }
 

@@ -32,6 +32,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { McpInspectorPanel } from '@/components/assistant/McpInspectorPanel';
 import { MithuPromoPopup } from '@/components/assistant/MithuPromoPopup';
 import {
+  CartOffersSection,
+  type CartPromotionsSummary,
+} from '@/components/assistant/CartOffersSection';
+import {
   selectMithuPromoProduct,
   type MithuPromoRecommendation,
 } from '@/components/assistant/mithuPromoEngine';
@@ -181,6 +185,11 @@ interface CartStateView {
     unit: string;
     quantity: number;
     unitPricePaise: number;
+    originalUnitPricePaise?: number;
+    promoDiscountPerUnitPaise?: number;
+    totalPromoDiscountPaise?: number;
+    finalUnitPricePaise?: number;
+    promotionType?: 'near_expiry' | 'slow_moving' | null;
     lineTotalPaise: number;
     availableQty: number;
     imageUrl: string | null;
@@ -188,7 +197,9 @@ interface CartStateView {
   }>;
   subtotalPaise: number;
   taxPaise: number;
+  promoSavingsPaise?: number;
   totalPaise: number;
+  promotions?: CartPromotionsSummary;
 }
 
 interface OptimisticChatMessage {
@@ -375,6 +386,15 @@ export function AssistantPage() {
     },
     enabled: Boolean(activeConversationId),
   });
+
+  const { data: emptyCartOffers } = useQuery({
+    queryKey: ['promotions', 'offers', 'empty'] as const,
+    queryFn: () => apiFetch<CartPromotionsSummary>('/promotions/offers'),
+    enabled: !activeConversationId,
+    staleTime: 20_000,
+  });
+
+  const activeCartPromotions = cartData?.promotions ?? emptyCartOffers ?? null;
 
   const mutateCartMutation = useMutation({
     mutationFn: async (params: {
@@ -1387,6 +1407,11 @@ export function AssistantPage() {
                 <div className="flex justify-between sm:block text-right">
                   <span className="text-muted-foreground">Total</span>
                   <p className="font-mono font-bold text-foreground">{formatInr(cartData.totalPaise)}</p>
+                  {(cartData.promoSavingsPaise ?? 0) > 0 && (
+                    <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                      Saved {formatInr(cartData.promoSavingsPaise ?? 0)}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1599,9 +1624,29 @@ export function AssistantPage() {
                       <div key={it.productId} className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <p className="font-medium truncate">{it.productName}</p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {it.quantity} × {formatInr(it.unitPricePaise)} ={' '}
-                            <span className="font-mono">{formatInr(it.lineTotalPaise)}</span>
+                          <p className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-1">
+                            <span>
+                              {it.quantity} ×{' '}
+                              {(it.promoDiscountPerUnitPaise ?? 0) > 0 &&
+                              it.originalUnitPricePaise ? (
+                                <>
+                                  <span className="line-through mr-1">
+                                    {formatInr(it.originalUnitPricePaise)}
+                                  </span>
+                                  <span className="text-primary font-semibold">
+                                    {formatInr(it.unitPricePaise)}
+                                  </span>
+                                </>
+                              ) : (
+                                formatInr(it.unitPricePaise)
+                              )}{' '}
+                              = <span className="font-mono">{formatInr(it.lineTotalPaise)}</span>
+                            </span>
+                            {(it.totalPromoDiscountPaise ?? 0) > 0 && (
+                              <Badge variant="success" className="h-4 px-1 text-[9px]">
+                                Save {formatInr(it.totalPromoDiscountPaise ?? 0)}
+                              </Badge>
+                            )}
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -1676,6 +1721,18 @@ export function AssistantPage() {
                   </Button>
                 </>
               )}
+
+              <CartOffersSection
+                promotions={activeCartPromotions}
+                isMutating={mutateCartMutation.isPending}
+                onAddOfferProduct={(productId) =>
+                  mutateCartMutation.mutate({
+                    operation: 'INCREMENT_QUANTITY',
+                    productId,
+                    quantity: 1,
+                  })
+                }
+              />
             </CardContent>
           </Card>
 

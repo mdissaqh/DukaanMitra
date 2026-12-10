@@ -30,6 +30,8 @@ import {
 } from '@dukaanmitra/shared';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import type { SocketService } from '../realtime/socket.js';
+import { BatchService, type BatchAllocation } from './batch.service.js';
+import { PromotionService } from './promotion.service.js';
 
 export interface BillLineInput {
   productId: string;
@@ -38,6 +40,8 @@ export interface BillLineInput {
 }
 
 export class BillingService {
+  private readonly batchService: BatchService;
+  private readonly promotionService: PromotionService;
   private onLowStockHook?: (params: {
     storeId: string;
     productIds: string[];
@@ -47,7 +51,12 @@ export class BillingService {
   constructor(
     private readonly db: Database,
     private readonly socketService: SocketService,
-  ) {}
+    batchService?: BatchService,
+    promotionService?: PromotionService,
+  ) {
+    this.batchService = batchService ?? new BatchService(db);
+    this.promotionService = promotionService ?? new PromotionService(db);
+  }
 
   setOnLowStockHook(
     hook: (params: {
@@ -92,6 +101,11 @@ export class BillingService {
       .where(and(eq(products.storeId, params.storeId), inArray(products.id, productIds)));
 
     const prodMap = new Map(dbProducts.map((p) => [p.id, p]));
+    const promoEval = await this.promotionService.evaluateCartPromotions({
+      storeId: params.storeId,
+      items: params.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+    });
+    const promoLineMap = new Map(promoEval.lines.map((l) => [l.productId, l]));
 
     const lineDetails = params.items.map((item) => {
       if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
@@ -100,6 +114,27 @@ export class BillingService {
       const prod = prodMap.get(item.productId);
       if (!prod) {
         throw new NotFoundError(`Product ${item.productId} not found in store`);
+      }
+      const pLine = promoLineMap.get(prod.id);
+      if (pLine) {
+        return {
+          productId: prod.id,
+          productName: prod.name,
+          unit: prod.unit,
+          packSize: prod.packSize,
+          quantity: item.quantity,
+          unitPricePaise: pLine.finalUnitPricePaise,
+          originalUnitPricePaise: pLine.originalUnitPricePaise,
+          promoDiscountPaise: pLine.totalPromoDiscountPaise,
+          finalUnitPricePaise: pLine.finalUnitPricePaise,
+          promotionType: pLine.promotionType,
+          gstRateBps: prod.gstRateBps,
+          availableQty: prod.quantityOnHand,
+          wasSubstitutedFromId: item.wasSubstitutedFromId ?? null,
+          subtotalPaise: pLine.effectiveSubtotalPaise,
+          taxPaise: pLine.taxPaise,
+          lineTotalPaise: pLine.lineTotalPaise,
+        };
       }
       const calc = calculateLineTotals({
         unitPricePaise: prod.pricePaise,
@@ -114,6 +149,10 @@ export class BillingService {
         packSize: prod.packSize,
         quantity: item.quantity,
         unitPricePaise: prod.pricePaise,
+        originalUnitPricePaise: prod.pricePaise,
+        promoDiscountPaise: 0,
+        finalUnitPricePaise: prod.pricePaise,
+        promotionType: null,
         gstRateBps: prod.gstRateBps,
         availableQty: prod.quantityOnHand,
         wasSubstitutedFromId: item.wasSubstitutedFromId ?? null,
@@ -124,6 +163,13 @@ export class BillingService {
     const summary = calculateOrderSummary(lineDetails, params.discountPaise ?? 0);
     return {
       ...summary,
+      promoSavingsPaise: promoEval.totalPromoSavingsPaise,
+      promotions: {
+        qualifyingSubtotalPaise: promoEval.qualifyingSubtotalPaise,
+        nearExpiryMinCartPaise: promoEval.nearExpiryMinCartPaise,
+        nearExpiryUnlocked: promoEval.nearExpiryUnlocked,
+        amountToUnlockPaise: promoEval.amountToUnlockPaise,
+      },
       items: lineDetails,
     };
   }
@@ -451,6 +497,13 @@ export class BillingService {
 
       const rowMap = new Map(lockedRows.map((r) => [r.productId, r]));
 
+      // Evaluate authoritative backend promotions at checkout time
+      const promoEval = await this.promotionService.evaluateCartPromotions({
+        storeId: params.storeId,
+        items: sortedItems.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      });
+      const promoLineMap = new Map(promoEval.lines.map((l) => [l.productId, l]));
+
       const calculatedLines = sortedItems.map((item) => {
         if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
           throw new ValidationError('Item quantity must be a positive integer');
@@ -464,6 +517,23 @@ export class BillingService {
             `Insufficient stock for ${row.name}: requested ${item.quantity}, available ${row.quantityOnHand}`,
           );
         }
+        const pLine = promoLineMap.get(row.productId);
+        if (pLine) {
+          return {
+            ...row,
+            quantity: item.quantity,
+            wasSubstitutedFromId: item.wasSubstitutedFromId ?? null,
+            originalUnitPricePaise: pLine.originalUnitPricePaise,
+            promoDiscountPaise: pLine.totalPromoDiscountPaise,
+            finalUnitPricePaise: pLine.finalUnitPricePaise,
+            promotionId: pLine.promotionId,
+            promotionType: pLine.promotionType,
+            subtotalPaise: pLine.effectiveSubtotalPaise,
+            taxPaise: pLine.taxPaise,
+            lineTotalPaise: pLine.lineTotalPaise,
+            batchAllocations: [] as BatchAllocation[],
+          };
+        }
         const calc = calculateLineTotals({
           unitPricePaise: row.pricePaise,
           quantity: item.quantity,
@@ -473,11 +543,18 @@ export class BillingService {
           ...row,
           quantity: item.quantity,
           wasSubstitutedFromId: item.wasSubstitutedFromId ?? null,
+          originalUnitPricePaise: row.pricePaise,
+          promoDiscountPaise: 0,
+          finalUnitPricePaise: row.pricePaise,
+          promotionId: null as string | null,
+          promotionType: null as string | null,
           ...calc,
+          batchAllocations: [] as BatchAllocation[],
         };
       });
 
       const summary = calculateOrderSummary(calculatedLines, params.discountPaise ?? 0);
+      const promoSavingsPaise = promoEval.totalPromoSavingsPaise;
 
       // 4. Create or update Order
       const now = new Date();
@@ -492,6 +569,7 @@ export class BillingService {
             subtotalPaise: summary.subtotalPaise,
             taxPaise: summary.taxPaise,
             discountPaise: summary.discountPaise,
+            promoSavingsPaise,
             totalPaise: summary.totalPaise,
             confirmedAt: now,
             updatedAt: now,
@@ -514,6 +592,7 @@ export class BillingService {
             subtotalPaise: summary.subtotalPaise,
             taxPaise: summary.taxPaise,
             discountPaise: summary.discountPaise,
+            promoSavingsPaise,
             totalPaise: summary.totalPaise,
             idempotencyKey: params.idempotencyKey,
             confirmedAt: now,
@@ -530,7 +609,13 @@ export class BillingService {
           productNameSnapshot: line.name,
           unitSnapshot: line.unit,
           quantity: line.quantity,
-          unitPricePaise: line.pricePaise,
+          unitPricePaise: line.finalUnitPricePaise,
+          originalUnitPricePaise: line.originalUnitPricePaise,
+          promoDiscountPaise: line.promoDiscountPaise,
+          finalUnitPricePaise: line.finalUnitPricePaise,
+          promotionId: line.promotionId,
+          promotionType: line.promotionType,
+          batchAllocationsJson: line.batchAllocations,
           gstRateBps: line.gstRateBps,
           taxPaise: line.taxPaise,
           lineTotalPaise: line.lineTotalPaise,
@@ -548,11 +633,24 @@ export class BillingService {
       }> = [];
 
       for (const line of calculatedLines) {
-        const newQty = line.quantityOnHand - line.quantity;
-        await tx
-          .update(inventory)
-          .set({ quantityOnHand: newQty, updatedAt: now })
-          .where(eq(inventory.id, line.invId));
+        // FEFO batch allocation (excludes expired batches, locks FOR UPDATE, syncs inventory)
+        const fefo = await this.batchService.allocateBatchesFEFO(tx, {
+          storeId: params.storeId,
+          productId: line.productId,
+          quantity: line.quantity,
+        });
+        line.batchAllocations = fefo.allocations;
+
+        let newQty: number;
+        if (fefo.remainingSellable >= 0) {
+          newQty = fefo.remainingSellable;
+        } else {
+          newQty = line.quantityOnHand - line.quantity;
+          await tx
+            .update(inventory)
+            .set({ quantityOnHand: newQty, updatedAt: now })
+            .where(eq(inventory.id, line.invId));
+        }
 
         await tx.insert(inventoryMovements).values({
           storeId: params.storeId,
@@ -619,6 +717,7 @@ export class BillingService {
           subtotalPaise: summary.subtotalPaise,
           taxPaise: summary.taxPaise,
           discountPaise: summary.discountPaise,
+          promoSavingsPaise,
           totalPaise: summary.totalPaise,
           paymentStatus,
           paymentMethod,
@@ -634,12 +733,40 @@ export class BillingService {
           productName: line.name,
           unit: line.unit,
           quantity: line.quantity,
-          unitPricePaise: line.pricePaise,
+          unitPricePaise: line.finalUnitPricePaise,
+          originalUnitPricePaise: line.originalUnitPricePaise,
+          promoDiscountPaise: line.promoDiscountPaise,
+          finalUnitPricePaise: line.finalUnitPricePaise,
+          promotionType: line.promotionType,
+          batchAllocationsJson: line.batchAllocations,
           gstRateBps: line.gstRateBps,
           taxPaise: line.taxPaise,
           lineTotalPaise: line.lineTotalPaise,
         })),
       );
+
+      if (promoSavingsPaise > 0) {
+        await tx.insert(auditLogs).values({
+          storeId: params.storeId,
+          actorType: 'customer',
+          actorId: resolvedCustomerId ?? params.actorId ?? 'customer',
+          action: 'PROMOTION_PURCHASED',
+          entityType: 'order',
+          entityId: targetOrderId!,
+          metadataJson: {
+            orderNumber,
+            promoSavingsPaise,
+            discountedItems: calculatedLines
+              .filter((l) => l.promoDiscountPaise > 0)
+              .map((l) => ({
+                productId: l.productId,
+                productName: l.name,
+                promotionType: l.promotionType,
+                promoDiscountPaise: l.promoDiscountPaise,
+              })),
+          },
+        });
+      }
 
       // 7. Update Customer stats & Purchase History
       if (resolvedCustomerId) {
