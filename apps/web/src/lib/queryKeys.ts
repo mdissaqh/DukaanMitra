@@ -1,0 +1,22 @@
+export const queryKeys = {
+  dashboard: ['dashboard'] as const,
+  store: ['store'] as const,
+  storeOverview: ['store-overview'] as const,
+  inventory: (filters?: { query?: string; categoryId?: string; lowStockOnly?: boolean }) =>
+    ['inventory', filters ?? {}] as const,
+  inventoryCategories: ['inventory-categories'] as const,
+  inventoryMovements: (productId: string) => ['inventory-movements', productId] as const,
+  orders: (status?: string) => ['orders', status ?? 'all'] as const,
+  orderDetail: (id: string) => ['order-detail', id] as const,
+  bills: ['bills'] as const,
+  billDetail: (id: string) => ['bill-detail', id] as const,
+  customers: (query?: string) => ['customers', query ?? ''] as const,
+  customerDetail: (id: string) => ['customer-detail', id] as const,
+  suppliers: ['suppliers'] as const,
+  supplierDetail: (id: string) => ['supplier-detail', id] as const,
+  purchaseOrderDetail: (id: string) => ['purchase-order-detail', id] as const,
+  activity: ['activity'] as const,
+  conversations: ['conversations'] as const,
+  conversation: (id: string) => ['conversation', id] as const,
+  cart: (conversationId: string) => ['cart', conversationId] as const,
+};

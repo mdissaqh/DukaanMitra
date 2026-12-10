@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 40 23% 97%;
+    --foreground: 210 14% 11%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 210 14% 11%;
+
+    --primary: 160 84% 31%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 40 16% 93%;
+    --secondary-foreground: 210 14% 18%;
+
+    --muted: 40 14% 94%;
+    --muted-foreground: 215 10% 45%;
+
+    --accent: 156 42% 93%;
+    --accent-foreground: 160 80% 24%;
+
+    --destructive: 8 74% 50%;
+    --destructive-foreground: 0 0% 100%;
+
+    --success: 156 68% 34%;
+    --success-foreground: 0 0% 100%;
+
+    --warning: 38 92% 48%;
+    --warning-foreground: 24 25% 12%;
+
+    --border: 40 14% 89%;
+    --input: 40 14% 86%;
+    --ring: 160 84% 31%;
+
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@page {
+  size: A4;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #root,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-portal-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 14mm !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    visibility: visible !important;
+  }
+
+  .print-portal-root * {
+    visibility: visible !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-receipt-mode {
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    font-size: 11px !important;
+  }
+}

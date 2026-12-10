@@ -1,0 +1,25 @@
+{
+  "name": "dukaanmitra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-powered neighbourhood kirana store management platform with Mithu assistant and MCP architecture",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@dukaanmitra/*\" dev",
+    "build": "pnpm --filter \"@dukaanmitra/shared\" build && pnpm --filter \"@dukaanmitra/database\" build && pnpm --filter \"@dukaanmitra/api\" build && pnpm --filter \"@dukaanmitra/web\" build",
+    "db:generate": "pnpm --filter \"@dukaanmitra/database\" db:generate",
+    "db:migrate": "pnpm --filter \"@dukaanmitra/database\" db:migrate",
+    "db:seed": "pnpm --filter \"@dukaanmitra/database\" db:seed",
+    "test": "pnpm --recursive test",
+    "typecheck": "pnpm --recursive typecheck",
+    "lint": "pnpm --recursive lint"
+  },
+  "pnpm": {
+    "overrides": {
+      "rollup": "npm:@rollup/wasm-node@^4.30.0"
+    }
+  }
+}
