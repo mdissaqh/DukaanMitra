@@ -29,7 +29,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { McpInspectorPanel } from '@/components/assistant/McpInspectorPanel';
+import {
+  McpInspectorPanel,
+  type HistoricalMcpActivityItem,
+} from '@/components/assistant/McpInspectorPanel';
 import { MithuPromoPopup } from '@/components/assistant/MithuPromoPopup';
 import {
   CartOffersSection,
@@ -392,6 +395,13 @@ export function AssistantPage() {
     queryFn: () => apiFetch<CartPromotionsSummary>('/promotions/offers'),
     enabled: !activeConversationId,
     staleTime: 20_000,
+  });
+
+  const { data: mcpHistoryData } = useQuery({
+    queryKey: queryKeys.activity,
+    queryFn: () =>
+      apiFetch<{ activities: HistoricalMcpActivityItem[] }>('/activity/mcp'),
+    staleTime: 10_000,
   });
 
   const activeCartPromotions = cartData?.promotions ?? emptyCartOffers ?? null;
@@ -1630,7 +1640,7 @@ export function AssistantPage() {
 
         {/* Right: Shared Cart + Current Order Summary + Live MCP Activity Inspector */}
         <div
-          className={`lg:col-span-3 flex flex-col gap-4 h-[520px] lg:h-full overflow-hidden ${
+          className={`lg:col-span-3 flex flex-col gap-4 lg:h-full overflow-y-auto pr-1 ${
             mobileTab === 'mcp' ? 'flex' : 'hidden lg:flex'
           }`}
         >
@@ -1818,10 +1828,11 @@ export function AssistantPage() {
             </Card>
           )}
 
-          <div className="flex-1 min-h-0">
+          <div className="shrink-0">
             <McpInspectorPanel
               liveTools={liveTools}
               persistedTools={lastAssistantTools}
+              historicalTools={mcpHistoryData?.activities ?? []}
               agentStatus={agentStatus}
             />
           </div>

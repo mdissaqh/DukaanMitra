@@ -99,6 +99,7 @@ export class McpObservabilityService {
           tool: ctx.toolName,
           callId,
           reason,
+          inputSummary: safeInput,
         },
         correlationId,
       );
@@ -131,6 +132,7 @@ export class McpObservabilityService {
             callId,
             durationMs,
             summary: JSON.stringify(safeOutput).slice(0, 120),
+            outputSummary: safeOutput,
             ok: true,
           },
           correlationId,
@@ -170,6 +172,7 @@ export class McpObservabilityService {
             callId,
             durationMs,
             summary: errorMessage,
+            errorMessage,
             ok: false,
           },
           correlationId,

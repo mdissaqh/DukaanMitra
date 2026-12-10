@@ -7,8 +7,12 @@ export interface LiveMcpToolItem {
   tool: string;
   reason: string;
   status: 'running' | 'completed' | 'failed';
+  timestamp?: string;
   durationMs?: number;
   summary?: string;
+  inputSummary?: Record<string, unknown>;
+  outputSummary?: Record<string, unknown>;
+  errorMessage?: string;
 }
 
 interface ChatRealtimeState {
@@ -24,7 +28,14 @@ interface ChatRealtimeState {
   addToolStart: (item: Omit<LiveMcpToolItem, 'status'>) => void;
   finishTool: (
     callId: string,
-    res: { ok: boolean; durationMs: number; summary: string },
+    res: {
+      ok: boolean;
+      durationMs: number;
+      summary: string;
+      outputSummary?: Record<string, unknown>;
+      errorMessage?: string;
+      timestamp?: string;
+    },
   ) => void;
   setNeedsConfirmation: (val: boolean) => void;
   completeRun: () => void;
@@ -76,6 +87,9 @@ export const useChatStore = create<ChatRealtimeState>((set) => ({
               status: res.ok ? 'completed' : 'failed',
               durationMs: res.durationMs,
               summary: res.summary,
+              outputSummary: res.outputSummary,
+              errorMessage: res.errorMessage,
+              timestamp: res.timestamp ?? t.timestamp,
             }
           : t,
       ),

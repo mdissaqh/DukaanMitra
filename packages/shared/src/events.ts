@@ -90,6 +90,7 @@ export interface AgentToolStartPayload extends RealtimeEnvelope {
   tool: string;
   callId: string;
   reason: string;
+  inputSummary?: Record<string, unknown>;
 }
 
 export interface AgentToolResultPayload extends RealtimeEnvelope {
@@ -99,6 +100,8 @@ export interface AgentToolResultPayload extends RealtimeEnvelope {
   callId: string;
   durationMs: number;
   summary: string;
+  outputSummary?: Record<string, unknown>;
+  errorMessage?: string;
   ok: boolean;
 }
 

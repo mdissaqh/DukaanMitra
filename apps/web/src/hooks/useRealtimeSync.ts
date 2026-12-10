@@ -210,6 +210,8 @@ export function useRealtimeSync() {
           server: payload.server,
           tool: payload.tool,
           reason: payload.reason,
+          inputSummary: payload.inputSummary,
+          timestamp: payload.timestamp,
         });
       }
     };
@@ -221,6 +223,9 @@ export function useRealtimeSync() {
           ok: payload.ok,
           durationMs: payload.durationMs,
           summary: payload.summary,
+          outputSummary: payload.outputSummary,
+          errorMessage: payload.errorMessage,
+          timestamp: payload.timestamp,
         });
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.activity });
