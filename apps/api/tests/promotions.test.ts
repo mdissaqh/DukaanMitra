@@ -17,7 +17,10 @@ import {
   productCategories,
   products,
   promotions,
+  purchaseOrderItems,
+  purchaseOrders,
   stores,
+  suppliers,
 } from '@dukaanmitra/database';
 import {
   addDaysToDateString,
@@ -43,6 +46,7 @@ describe.skipIf(!hasDb)('Smart Retail Promotions, Batch Expiry & FEFO (Zero Gemi
   const createdProductIds: string[] = [];
   const createdOrderIds: string[] = [];
   const createdPromoIds: string[] = [];
+  const createdPoIds: string[] = [];
 
   let nearExpiryProdId: string; // ₹30 regular, Batch A (10d) + Batch B (150d)
   let expiredOnlyProdId: string; // ₹50 regular, expired batch only
@@ -173,8 +177,13 @@ describe.skipIf(!hasDb)('Smart Retail Promotions, Batch Expiry & FEFO (Zero Gemi
     if (createdPromoIds.length > 0) {
       await app.dbConn.db.delete(promotions).where(inArray(promotions.id, createdPromoIds));
     }
+    if (createdPoIds.length > 0) {
+      await app.dbConn.db
+        .delete(purchaseOrderItems)
+        .where(inArray(purchaseOrderItems.purchaseOrderId, createdPoIds));
+      await app.dbConn.db.delete(purchaseOrders).where(inArray(purchaseOrders.id, createdPoIds));
+    }
     if (createdOrderIds.length > 0) {
-      await app.dbConn.db.delete(billItems).where(inArray(billItems.storeId, [storeId]));
       await app.dbConn.db.delete(bills).where(inArray(bills.orderId, createdOrderIds));
       await app.dbConn.db.delete(orderItems).where(inArray(orderItems.orderId, createdOrderIds));
       await app.dbConn.db.delete(orders).where(inArray(orders.id, createdOrderIds));
@@ -362,5 +371,173 @@ describe.skipIf(!hasDb)('Smart Retail Promotions, Batch Expiry & FEFO (Zero Gemi
     const analytics = await app.services.promotion.getPromotionAnalytics({ storeId });
     expect(analytics.totalCustomerSavingsPaise).toBeGreaterThanOrEqual(7200);
     expect(analytics.nearExpiryUnitsSold).toBeGreaterThanOrEqual(15);
+  });
+
+  it('enforces exact ₹199 locked vs ₹200 unlocked boundary and rejects stale promotional expectedTotalPaise at checkout', async () => {
+    const uid = randomUUID().slice(0, 6).toUpperCase();
+    const res199 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/products',
+      headers: { cookie },
+      payload: {
+        categoryId,
+        sku: `TST-199-${uid}`,
+        name: `Test 199 Item ${uid}`,
+        unit: 'packet',
+        pricePaise: 19900,
+        gstRateBps: 0,
+        initialStock: 5,
+        reorderLevel: 1,
+      },
+    });
+    const prod199Id = res199.json().product.id as string;
+    createdProductIds.push(prod199Id);
+
+    const res1 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/products',
+      headers: { cookie },
+      payload: {
+        categoryId,
+        sku: `TST-1-${uid}`,
+        name: `Test 1 Rupee Item ${uid}`,
+        unit: 'packet',
+        pricePaise: 100,
+        gstRateBps: 0,
+        initialStock: 5,
+        reorderLevel: 1,
+      },
+    });
+    const prod1Id = res1.json().product.id as string;
+    createdProductIds.push(prod1Id);
+
+    // ₹199 -> locked
+    const eval199 = await app.services.promotion.evaluateCartPromotions({
+      storeId,
+      items: [{ productId: prod199Id, quantity: 1 }],
+    });
+    expect(eval199.qualifyingSubtotalPaise).toBe(19900);
+    expect(eval199.nearExpiryUnlocked).toBe(false);
+    expect(eval199.amountToUnlockPaise).toBe(100);
+
+    // ₹199 + ₹1 = ₹200 -> unlocked
+    const eval200 = await app.services.promotion.evaluateCartPromotions({
+      storeId,
+      items: [
+        { productId: prod199Id, quantity: 1 },
+        { productId: prod1Id, quantity: 1 },
+      ],
+    });
+    expect(eval200.qualifyingSubtotalPaise).toBe(20000);
+    expect(eval200.nearExpiryUnlocked).toBe(true);
+    expect(eval200.amountToUnlockPaise).toBe(0);
+
+    // Forged/stale expectedTotalPaise (claiming discounted ₹24 instead of regular ₹30 when ₹199 < ₹200) must fail
+    await expect(
+      app.services.billing.finalizeCheckout({
+        storeId,
+        items: [
+          { productId: prod199Id, quantity: 1 },
+          { productId: nearExpiryProdId, quantity: 1 },
+        ],
+        customerConfirmed: true,
+        expectedTotalPaise: 19900 + 2400,
+        idempotencyKey: `stale-price-${uid}`,
+      }),
+    ).rejects.toThrow(/Cart total changed/i);
+  });
+
+  it('imports supplier-provided multi-batch expiry dates on PO approval and goods receipt without duplication', async () => {
+    const today = getKolkataTodayDateString();
+    const [sup] = await app.dbConn.db
+      .select()
+      .from(suppliers)
+      .where(eq(suppliers.storeId, storeId))
+      .limit(1);
+    expect(sup).toBeDefined();
+
+    const uid = randomUUID().slice(0, 6).toUpperCase();
+    const prodRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/products',
+      headers: { cookie },
+      payload: {
+        categoryId,
+        sku: `TST-SUP-${uid}`,
+        name: `Test Supplier Batch Prod ${uid}`,
+        unit: 'packet',
+        pricePaise: 2500,
+        gstRateBps: 0,
+        initialStock: 5,
+        reorderLevel: 2,
+      },
+    });
+    const prodId = prodRes.json().product.id as string;
+    createdProductIds.push(prodId);
+
+    const poDraft = await app.services.supplier.createPurchaseOrderDraft({
+      storeId,
+      supplierId: sup!.id,
+      items: [{ productId: prodId, quantity: 40 }],
+      idempotencyKey: `po-expiry-${uid}`,
+    });
+    createdPoIds.push(poDraft.purchaseOrderId);
+
+    // Supplier approves 40 units split into Batch A (15 pkts, 8 days) and Batch B (25 pkts, 120 days)
+    const exp8 = addDaysToDateString(today, 8);
+    const exp120 = addDaysToDateString(today, 120);
+
+    await app.services.supplier.approvePurchaseOrder({
+      storeId,
+      purchaseOrderId: poDraft.purchaseOrderId,
+      supplierId: sup!.id,
+      actorId: 'test-actor',
+      items: [
+        {
+          productId: prodId,
+          requestedQuantity: 40,
+          approvedQuantity: 40,
+          unit: 'packet',
+          status: 'APPROVED',
+          batches: [
+            { batchNumber: `SUP-A-${uid}`, quantity: 15, expiryDate: exp8 },
+            { batchNumber: `SUP-B-${uid}`, quantity: 25, expiryDate: exp120 },
+          ],
+        },
+      ],
+    });
+
+    // If autoReceive didn't run, receive explicitly (and test idempotent repeat receipt)
+    await app.services.inventory.receivePurchaseOrderItems({
+      storeId,
+      purchaseOrderId: poDraft.purchaseOrderId,
+      actorId: 'test-actor',
+    });
+    const repeatRes = await app.services.inventory.receivePurchaseOrderItems({
+      storeId,
+      purchaseOrderId: poDraft.purchaseOrderId,
+      actorId: 'test-actor',
+    });
+    expect(repeatRes.alreadyReceived).toBe(true);
+
+    const batches = await app.services.batch.listBatches({ storeId, productId: prodId });
+    const supA = batches.find((b) => b.batchNumber === `SUP-A-${uid}`);
+    const supB = batches.find((b) => b.batchNumber === `SUP-B-${uid}`);
+    expect(supA).toBeDefined();
+    expect(supA!.quantityAvailable).toBe(15);
+    expect(supA!.expiryDate).toBe(exp8);
+    expect(supA!.isNearExpiry).toBe(true);
+
+    expect(supB).toBeDefined();
+    expect(supB!.quantityAvailable).toBe(25);
+    expect(supB!.expiryDate).toBe(exp120);
+    expect(supB!.isNearExpiry).toBe(false);
+
+    // Total sellable stock = 5 initial + 15 + 25 = 45 (no duplication)
+    const [inv] = await app.dbConn.db
+      .select()
+      .from(inventory)
+      .where(and(eq(inventory.storeId, storeId), eq(inventory.productId, prodId)));
+    expect(inv!.quantityOnHand).toBe(45);
   });
 });

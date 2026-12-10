@@ -186,6 +186,8 @@ export const inventoryBatches = pgTable(
     receivedDate: date('received_date').notNull().defaultNow(),
     expiryDate: date('expiry_date'), // YYYY-MM-DD date-only; null = non-expiring or opening stock
     costPricePaise: integer('cost_price_paise'),
+    supplierId: uuid('supplier_id'),
+    purchaseOrderId: uuid('purchase_order_id'),
     status: text('status').notNull().default('active'), // 'active' | 'expired' | 'depleted'
     isOpeningStock: boolean('is_opening_stock').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

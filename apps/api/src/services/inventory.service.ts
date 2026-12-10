@@ -743,7 +743,15 @@ export class InventoryService {
   async receivePurchaseOrderItems(params: {
     storeId: string;
     purchaseOrderId: string;
-    items?: Array<{ productId: string; receivedQuantity: number }>;
+    items?: Array<{
+      productId: string;
+      receivedQuantity: number;
+      batches?: Array<{
+        batchNumber?: string;
+        quantity: number;
+        expiryDate?: string | null;
+      }>;
+    }>;
     actorId: string;
   }) {
     const now = new Date();
@@ -791,8 +799,11 @@ export class InventoryService {
       }
 
       const overrideMap = new Map(
-        (params.items ?? []).map((i) => [i.productId, i.receivedQuantity]),
+        (params.items ?? []).map((i) => [i.productId, i]),
       );
+
+      const batchService = new BatchService(this.db);
+      const today = getKolkataTodayDateString();
 
       const receivedItems: Array<{
         productId: string;
@@ -800,15 +811,18 @@ export class InventoryService {
         receivedDelta: number;
         newStockQty: number;
         reorderLevel: number;
+        batchesCreated: number;
+        expiredRejectedQty: number;
       }> = [];
+
+      let allItemsFullyReceived = true;
 
       for (const item of poItems) {
         const targetApproved =
           item.approvedQuantity > 0 ? item.approvedQuantity : item.requestedQuantity;
         const maxRemaining = Math.max(0, targetApproved - item.receivedQuantity);
-        const requestedReceive = overrideMap.has(item.productId)
-          ? overrideMap.get(item.productId)!
-          : maxRemaining;
+        const override = overrideMap.get(item.productId);
+        const requestedReceive = override ? override.receivedQuantity : maxRemaining;
 
         if (requestedReceive < 0 || requestedReceive > maxRemaining) {
           throw new ValidationError(
@@ -816,7 +830,12 @@ export class InventoryService {
           );
         }
 
-        if (requestedReceive === 0) continue;
+        if (requestedReceive === 0) {
+          if (item.receivedQuantity < targetApproved) {
+            allItemsFullyReceived = false;
+          }
+          continue;
+        }
 
         const [inv] = await tx
           .select()
@@ -830,21 +849,99 @@ export class InventoryService {
           throw new NotFoundError(`Inventory record missing for product ${item.productId}`);
         }
 
-        const newQty = inv.quantityOnHand + requestedReceive;
-        await tx
-          .update(inventory)
-          .set({ quantityOnHand: newQty, updatedAt: now })
-          .where(eq(inventory.id, inv.id));
+        // Resolve supplier batches: explicit receipt batches > PO supplierBatchesJson > single undated batch
+        const candidateBatches =
+          override?.batches && override.batches.length > 0
+            ? override.batches
+            : Array.isArray(item.supplierBatchesJson) &&
+                item.supplierBatchesJson.length > 0 &&
+                requestedReceive === targetApproved &&
+                item.receivedQuantity === 0
+              ? item.supplierBatchesJson
+              : [
+                  {
+                    batchNumber: `${po.poNumber}-${item.skuSnapshot}`,
+                    quantity: requestedReceive,
+                    expiryDate: null as string | null,
+                  },
+                ];
 
-        await tx.insert(inventoryMovements).values({
+        const batchSum = candidateBatches.reduce((s, b) => s + b.quantity, 0);
+        if (batchSum !== requestedReceive) {
+          throw new ValidationError(
+            `Sum of batch quantities (${batchSum}) must match receivedQuantity (${requestedReceive}) for ${item.productNameSnapshot}`,
+          );
+        }
+
+        let sellableAdded = 0;
+        let expiredRejectedQty = 0;
+
+        for (let bIdx = 0; bIdx < candidateBatches.length; bIdx++) {
+          const b = candidateBatches[bIdx]!;
+          const exp = b.expiryDate ? b.expiryDate.slice(0, 10) : null;
+          const isExpired = exp !== null && daysUntilExpiryKolkata(exp, today) < 0;
+
+          const [createdBatch] = await tx
+            .insert(inventoryBatches)
+            .values({
+              storeId: params.storeId,
+              productId: item.productId,
+              batchNumber:
+                b.batchNumber?.trim() || `${po.poNumber}-${item.skuSnapshot}-B${bIdx + 1}`,
+              quantityReceived: b.quantity,
+              quantityAvailable: b.quantity,
+              receivedDate: today,
+              expiryDate: exp,
+              costPricePaise: item.unitCostPaise,
+              supplierId: po.supplierId,
+              purchaseOrderId: po.id,
+              status: isExpired ? 'expired' : 'active',
+              isOpeningStock: false,
+            })
+            .returning();
+
+          if (isExpired) {
+            expiredRejectedQty += b.quantity;
+            await tx.insert(auditLogs).values({
+              storeId: params.storeId,
+              actorType: 'system',
+              actorId: params.actorId,
+              action: 'EXPIRED_STOCK_FLAGGED',
+              entityType: 'inventory_batch',
+              entityId: createdBatch!.id,
+              metadataJson: {
+                productId: item.productId,
+                productName: item.productNameSnapshot,
+                purchaseOrderId: po.id,
+                poNumber: po.poNumber,
+                supplierId: po.supplierId,
+                batchNumber: createdBatch!.batchNumber,
+                expiryDate: exp,
+                quantityAffected: b.quantity,
+              },
+            });
+          } else {
+            sellableAdded += b.quantity;
+          }
+        }
+
+        const newQty = await batchService.syncInventoryFromBatches(tx, {
           storeId: params.storeId,
           productId: item.productId,
-          deltaQuantity: requestedReceive,
-          balanceAfter: newQty,
-          reason: 'PURCHASE_RECEIPT',
-          referenceType: 'purchase_order',
-          referenceId: po.id,
+          referenceDate: today,
         });
+
+        if (sellableAdded > 0) {
+          await tx.insert(inventoryMovements).values({
+            storeId: params.storeId,
+            productId: item.productId,
+            deltaQuantity: sellableAdded,
+            balanceAfter: newQty,
+            reason: 'PURCHASE_RECEIPT',
+            referenceType: 'purchase_order',
+            referenceId: po.id,
+          });
+        }
 
         if (newQty > inv.reorderLevel) {
           await tx
@@ -860,6 +957,9 @@ export class InventoryService {
         }
 
         const nextReceivedTotal = item.receivedQuantity + requestedReceive;
+        if (nextReceivedTotal < targetApproved) {
+          allItemsFullyReceived = false;
+        }
         await tx
           .update(purchaseOrderItems)
           .set({
@@ -875,6 +975,8 @@ export class InventoryService {
           receivedDelta: requestedReceive,
           newStockQty: newQty,
           reorderLevel: inv.reorderLevel,
+          batchesCreated: candidateBatches.length,
+          expiredRejectedQty,
         });
       }
 
@@ -899,8 +1001,8 @@ export class InventoryService {
       await tx
         .update(purchaseOrders)
         .set({
-          status: 'RECEIVED',
-          receivedAt: now,
+          status: allItemsFullyReceived ? 'RECEIVED' : 'PARTIALLY_RECEIVED',
+          receivedAt: allItemsFullyReceived ? now : po.receivedAt,
           workflowTraceJson: nextTrace,
           updatedAt: now,
         })

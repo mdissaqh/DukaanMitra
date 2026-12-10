@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { supplierApprovalSchema } from '@dukaanmitra/shared';
+import { receivePurchaseOrderSchema, supplierApprovalSchema } from '@dukaanmitra/shared';
 import { ValidationError } from '../lib/errors.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 
@@ -164,13 +164,14 @@ export async function supplierRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requireRole('owner', 'manager', 'staff')] },
     async (request) => {
       const { id } = request.params as { id: string };
-      const body = (request.body ?? {}) as {
-        items?: Array<{ productId: string; receivedQuantity: number }>;
-      };
+      const parsed = receivePurchaseOrderSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        throw new ValidationError('Invalid goods receipt payload', parsed.error.flatten());
+      }
       return app.services.inventory.receivePurchaseOrderItems({
         storeId: request.sessionUser!.storeId,
         purchaseOrderId: id,
-        items: body.items,
+        items: parsed.data.items,
         actorId: request.sessionUser!.userId,
       });
     },

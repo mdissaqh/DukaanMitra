@@ -23,6 +23,7 @@ import {
 import { SOCKET_EVENTS } from '@dukaanmitra/shared';
 import { ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { requireAuth } from '../middleware/auth.js';
+import { ensureDemoBatchDistribution } from '../services/demo-batches.js';
 
 export async function demoRoutes(app: FastifyInstance): Promise<void> {
   app.post('/demo/reset', { preHandler: [requireAuth] }, async (request) => {
@@ -350,6 +351,9 @@ export async function demoRoutes(app: FastifyInstance): Promise<void> {
         referenceType: 'demo',
       });
 
+      // Ensure realistic demo batch expiry distribution (4 near-expiry products, rest future/no-expiry)
+      await ensureDemoBatchDistribution(tx, storeId, { resetDemoSubset: true });
+
       await tx.insert(auditLogs).values({
         storeId,
         actorType: 'system',
@@ -491,6 +495,9 @@ export async function demoRoutes(app: FastifyInstance): Promise<void> {
           status: 'active',
         })
         .returning();
+
+      // Ensure realistic demo batch expiry distribution (4 near-expiry products, rest future/no-expiry)
+      await ensureDemoBatchDistribution(tx, storeId, { resetDemoSubset: true });
 
       await tx.insert(auditLogs).values({
         storeId,

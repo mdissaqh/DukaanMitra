@@ -9,6 +9,7 @@ import {
   uniqueIndex,
   index,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { stores } from './core.js';
 import { products } from './catalog.js';
 
@@ -121,6 +122,10 @@ export const purchaseOrderItems = pgTable(
     approvedQuantity: integer('approved_quantity').notNull().default(0),
     receivedQuantity: integer('received_quantity').notNull().default(0),
     unitCostPaise: integer('unit_cost_paise').notNull().default(0),
+    supplierBatchesJson: jsonb('supplier_batches_json')
+      .$type<Array<{ batchNumber: string; quantity: number; expiryDate: string | null }>>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     status: text('status').notNull().default('PENDING'), // 'PENDING' | 'APPROVED' | 'PARTIALLY_APPROVED' | 'UNAVAILABLE' | 'RECEIVED'
     note: text('note'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

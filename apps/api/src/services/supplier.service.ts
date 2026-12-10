@@ -503,6 +503,11 @@ export class SupplierService {
       unit: string;
       status: 'APPROVED' | 'PARTIALLY_APPROVED' | 'UNAVAILABLE';
       note?: string;
+      batches?: Array<{
+        batchNumber?: string;
+        quantity: number;
+        expiryDate?: string | null;
+      }>;
     }>;
     actorId: string;
   }) {
@@ -556,10 +561,25 @@ export class SupplierService {
         if (reqItem.approvedQuantity > 0) anyApproved = true;
         if (reqItem.approvedQuantity < dbItem.requestedQuantity) anyPartial = true;
 
+        const normalizedBatches = (reqItem.batches ?? []).map((b, idx) => ({
+          batchNumber: b.batchNumber?.trim() || `${po.poNumber}-B${idx + 1}`,
+          quantity: b.quantity,
+          expiryDate: b.expiryDate ? b.expiryDate.slice(0, 10) : null,
+        }));
+        if (normalizedBatches.length > 0) {
+          const batchSum = normalizedBatches.reduce((s, b) => s + b.quantity, 0);
+          if (batchSum !== reqItem.approvedQuantity) {
+            throw new ValidationError(
+              `Batch quantities (${batchSum}) must equal approved quantity (${reqItem.approvedQuantity}) for ${dbItem.productNameSnapshot}`,
+            );
+          }
+        }
+
         await tx
           .update(purchaseOrderItems)
           .set({
             approvedQuantity: reqItem.approvedQuantity,
+            supplierBatchesJson: normalizedBatches,
             status: reqItem.status,
             note: reqItem.note ?? null,
             updatedAt: now,

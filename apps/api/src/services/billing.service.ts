@@ -282,6 +282,7 @@ export class BillingService {
     paymentMethod?: 'cash' | 'upi' | 'udhaar';
     customerConfirmed: boolean;
     idempotencyKey: string;
+    expectedTotalPaise?: number;
     actorId?: string;
   }) {
     if (!params.customerConfirmed) {
@@ -555,6 +556,15 @@ export class BillingService {
 
       const summary = calculateOrderSummary(calculatedLines, params.discountPaise ?? 0);
       const promoSavingsPaise = promoEval.totalPromoSavingsPaise;
+
+      if (
+        params.expectedTotalPaise !== undefined &&
+        params.expectedTotalPaise !== summary.totalPaise
+      ) {
+        throw new ConflictError(
+          `Cart total changed from ${(params.expectedTotalPaise / 100).toFixed(2)} to ${(summary.totalPaise / 100).toFixed(2)} because promotion eligibility or prices changed. Please review your cart.`,
+        );
+      }
 
       // 4. Create or update Order
       const now = new Date();

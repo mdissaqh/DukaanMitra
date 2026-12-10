@@ -58,6 +58,12 @@ export const cartMutateSchema = z.object({
   wasSubstitutedFromId: z.string().uuid().optional(),
 });
 
+export const supplierBatchSchema = z.object({
+  batchNumber: z.string().max(60).optional(),
+  quantity: z.number().int().positive(),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').nullable().optional(),
+});
+
 export const supplierApprovalSchema = z.object({
   supplierId: z.string().uuid(),
   items: z
@@ -69,9 +75,22 @@ export const supplierApprovalSchema = z.object({
         unit: z.string().min(1),
         status: z.enum(['APPROVED', 'PARTIALLY_APPROVED', 'UNAVAILABLE']),
         note: z.string().max(300).optional(),
+        batches: z.array(supplierBatchSchema).optional(),
       }),
     )
     .min(1),
+});
+
+export const receivePurchaseOrderSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        productId: z.string().uuid(),
+        receivedQuantity: z.number().int().min(0),
+        batches: z.array(supplierBatchSchema).optional(),
+      }),
+    )
+    .optional(),
 });
 
 export const supplierAgentDecisionSchema = z.object({

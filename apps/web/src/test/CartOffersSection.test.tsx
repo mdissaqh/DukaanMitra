@@ -73,7 +73,9 @@ describe('CartOffersSection', () => {
 
     render(<CartOffersSection promotions={summary} onAddOfferProduct={onAdd} />);
 
-    expect(screen.getByTestId('near-expiry-banner')).toHaveTextContent('Unlock Special Offers');
+    expect(screen.getByTestId('near-expiry-banner')).toHaveTextContent(
+      'Special Near-Expiry Offers',
+    );
     expect(screen.getByTestId('near-expiry-banner')).toHaveTextContent('Add ₹50 more');
     expect(screen.getByRole('button', { name: /Locked/i })).toBeDisabled();
 
@@ -96,9 +98,7 @@ describe('CartOffersSection', () => {
 
     render(<CartOffersSection promotions={summary} onAddOfferProduct={onAdd} />);
 
-    expect(screen.getByTestId('near-expiry-banner')).toHaveTextContent(
-      'Your special offers are unlocked!',
-    );
+    expect(screen.getByTestId('near-expiry-banner')).toHaveTextContent('Offers unlocked!');
     const addNearBtn = screen.getByRole('button', { name: /Add at ₹24/i });
     expect(addNearBtn).toBeEnabled();
     fireEvent.click(addNearBtn);

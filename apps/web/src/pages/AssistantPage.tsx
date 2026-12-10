@@ -438,6 +438,47 @@ export function AssistantPage() {
     },
   });
 
+  const directCheckoutMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeConversationId || !cartData) {
+        throw new Error('No active cart to checkout');
+      }
+      return apiFetch<{
+        checkout: {
+          orderId: string;
+          orderNumber: string;
+          billId: string;
+          billNumber: string;
+          totalPaise: number;
+          promoSavingsPaise?: number;
+        };
+      }>(`/cart/${activeConversationId}/checkout`, {
+        method: 'POST',
+        body: JSON.stringify({
+          paymentMethod: 'upi',
+          customerConfirmed: true,
+          expectedTotalPaise: cartData.totalPaise,
+          idempotencyKey: `ui-checkout-${activeConversationId}-${Date.now()}`,
+        }),
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(
+        `Order ${res.checkout.orderNumber} confirmed! Bill ${res.checkout.billNumber} (${formatInr(res.checkout.totalPaise)})`,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.cart(activeConversationId ?? '') });
+      void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['bills'] });
+      void queryClient.invalidateQueries({ queryKey: ['promotions'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Checkout failed');
+      void queryClient.invalidateQueries({ queryKey: queryKeys.cart(activeConversationId ?? '') });
+    },
+  });
+
   const resetCustomerMutation = useMutation({
     mutationFn: () =>
       apiFetch<{
@@ -1706,24 +1747,41 @@ export function AssistantPage() {
                       </div>
                     ))}
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="w-full h-7 text-xs"
-                    disabled={sendMutation.isPending}
-                    onClick={() =>
-                      handleSend(
-                        'Please review my selected cart items, calculate the bill preview, and ask for confirmation.',
-                      )
-                    }
-                  >
-                    Ask Mithu to Bill Cart
-                  </Button>
+                  <div className="flex flex-col gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      className="w-full h-7 text-xs"
+                      disabled={directCheckoutMutation.isPending}
+                      onClick={() => directCheckoutMutation.mutate()}
+                    >
+                      <CheckCheck className="h-3.5 w-3.5 mr-1" />
+                      {directCheckoutMutation.isPending
+                        ? 'Completing Checkout…'
+                        : `Checkout Now (${formatInr(cartData.totalPaise)})`}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-full h-7 text-xs"
+                      disabled={sendMutation.isPending}
+                      onClick={() =>
+                        handleSend(
+                          'Please review my selected cart items, calculate the bill preview, and ask for confirmation.',
+                        )
+                      }
+                    >
+                      Ask Mithu to Bill Cart
+                    </Button>
+                  </div>
                 </>
               )}
 
               <CartOffersSection
                 promotions={activeCartPromotions}
+                cartProductIds={(cartData?.items ?? []).map((i) => i.productId)}
                 isMutating={mutateCartMutation.isPending}
                 onAddOfferProduct={(productId) =>
                   mutateCartMutation.mutate({

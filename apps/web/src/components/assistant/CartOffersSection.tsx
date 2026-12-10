@@ -42,12 +42,14 @@ export interface CartPromotionsSummary {
 
 interface CartOffersSectionProps {
   promotions?: CartPromotionsSummary | null;
+  cartProductIds?: string[];
   isMutating?: boolean;
   onAddOfferProduct: (productId: string) => void;
 }
 
 export function CartOffersSection({
   promotions,
+  cartProductIds = [],
   isMutating = false,
   onAddOfferProduct,
 }: CartOffersSectionProps) {
@@ -62,6 +64,10 @@ export function CartOffersSection({
   if (nearExpiryOffers.length === 0 && slowMovingOffers.length === 0) {
     return null;
   }
+
+  const cartIdSet = new Set(cartProductIds);
+  const hasLockedNearInCart =
+    !nearExpiryUnlocked && nearExpiryOffers.some((o) => cartIdSet.has(o.productId));
 
   return (
     <div className="space-y-3 pt-2 border-t" data-testid="cart-offers-section">
@@ -79,19 +85,21 @@ export function CartOffersSection({
               {nearExpiryUnlocked ? (
                 <>
                   <Unlock className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                  <span>Your special offers are unlocked!</span>
+                  <span>Offers unlocked!</span>
                 </>
               ) : (
                 <>
                   <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                  <span>Unlock Special Offers</span>
+                  <span>Special Near-Expiry Offers</span>
                 </>
               )}
             </div>
             <p className="text-[11px] mt-0.5 opacity-90">
               {nearExpiryUnlocked
                 ? 'Near-expiry clearance prices are active on your cart.'
-                : `Add ${formatInr(amountToUnlockPaise)} more in regular items to unlock exclusive near-expiry deals.`}
+                : hasLockedNearInCart
+                  ? `Near-expiry offer locked: add ${formatInr(amountToUnlockPaise)} more in regular items to keep the discount (currently billed at regular price).`
+                  : `Add ${formatInr(amountToUnlockPaise)} more to unlock these deals.`}
             </p>
           </div>
 

@@ -62,6 +62,11 @@ interface PurchaseOrderDetailResponse {
     unitCostPaise: number;
     status: string;
     note?: string | null;
+    supplierBatchesJson?: Array<{
+      batchNumber: string;
+      quantity: number;
+      expiryDate: string | null;
+    }>;
   }>;
 }
 
@@ -204,12 +209,39 @@ export function PurchaseOrdersPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to reject PO'),
   });
 
+  const [receiptBatches, setReceiptBatches] = useState<
+    Record<string, { batchNumber: string; expiryDate: string }>
+  >({});
+
   const receiveMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<{ poNumber: string; status: string; receivedItems: Array<{ receivedDelta: number }> }>(
+    mutationFn: (id: string) => {
+      const items = (poDetail?.items ?? [])
+        .map((it) => {
+          const target = it.approvedQuantity > 0 ? it.approvedQuantity : it.requestedQuantity;
+          const remaining = Math.max(0, target - it.receivedQuantity);
+          if (remaining <= 0) return null;
+          const custom = receiptBatches[it.productId];
+          if (custom?.batchNumber?.trim() || custom?.expiryDate?.trim()) {
+            return {
+              productId: it.productId,
+              receivedQuantity: remaining,
+              batches: [
+                {
+                  batchNumber: custom.batchNumber?.trim() || undefined,
+                  quantity: remaining,
+                  expiryDate: custom.expiryDate?.trim() || null,
+                },
+              ],
+            };
+          }
+          return { productId: it.productId, receivedQuantity: remaining };
+        })
+        .filter(Boolean);
+      return apiFetch<{ poNumber: string; status: string; receivedItems: Array<{ receivedDelta: number }> }>(
         `/suppliers/purchase-orders/${id}/receive`,
-        { method: 'POST', body: JSON.stringify({}) },
-      ),
+        { method: 'POST', body: JSON.stringify({ items }) },
+      );
+    },
     onSuccess: (res) => {
       const totalUnits = (res.receivedItems ?? []).reduce((s, r) => s + r.receivedDelta, 0);
       toast.success(
@@ -468,16 +500,81 @@ export function PurchaseOrdersPage() {
                             ) > 0 &&
                             poDetail?.purchaseOrder.status.toUpperCase() !== 'REJECTED',
                         ) && (
-                          <Button
-                            size="sm"
-                            disabled={receiveMutation.isPending}
-                            onClick={() => receiveMutation.mutate(selectedPo.id)}
-                          >
-                            <PackageCheck className="h-4 w-4" />
-                            {receiveMutation.isPending
-                              ? 'Receiving…'
-                              : 'Record Goods Receipt into Stock'}
-                          </Button>
+                          <div className="w-full space-y-2 border-t pt-3">
+                            <p className="text-xs font-semibold">
+                              Supplier Batch &amp; Expiry Details (optional per line)
+                            </p>
+                            <div className="space-y-2">
+                              {poItems
+                                .filter(
+                                  (it) =>
+                                    Math.max(
+                                      0,
+                                      (it.approvedQuantity > 0
+                                        ? it.approvedQuantity
+                                        : it.requestedQuantity) - it.receivedQuantity,
+                                    ) > 0,
+                                )
+                                .map((it) => (
+                                  <div
+                                    key={it.id}
+                                    className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center rounded border p-2 text-xs"
+                                  >
+                                    <span className="font-medium truncate">
+                                      {it.productName} (
+                                      {Math.max(
+                                        0,
+                                        (it.approvedQuantity > 0
+                                          ? it.approvedQuantity
+                                          : it.requestedQuantity) - it.receivedQuantity,
+                                      )}{' '}
+                                      {it.unit})
+                                    </span>
+                                    <Input
+                                      className="h-8 text-xs"
+                                      placeholder="Supplier Batch #"
+                                      value={receiptBatches[it.productId]?.batchNumber ?? ''}
+                                      onChange={(e) =>
+                                        setReceiptBatches((prev) => ({
+                                          ...prev,
+                                          [it.productId]: {
+                                            batchNumber: e.target.value,
+                                            expiryDate: prev[it.productId]?.expiryDate ?? '',
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <Input
+                                      className="h-8 text-xs"
+                                      type="date"
+                                      aria-label={`Expiry date for ${it.productName}`}
+                                      value={receiptBatches[it.productId]?.expiryDate ?? ''}
+                                      onChange={(e) =>
+                                        setReceiptBatches((prev) => ({
+                                          ...prev,
+                                          [it.productId]: {
+                                            batchNumber: prev[it.productId]?.batchNumber ?? '',
+                                            expiryDate: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                ))}
+                            </div>
+                            <div className="flex justify-end">
+                              <Button
+                                size="sm"
+                                disabled={receiveMutation.isPending}
+                                onClick={() => receiveMutation.mutate(selectedPo.id)}
+                              >
+                                <PackageCheck className="h-4 w-4" />
+                                {receiveMutation.isPending
+                                  ? 'Receiving…'
+                                  : 'Record Goods Receipt into Stock'}
+                              </Button>
+                            </div>
+                          </div>
                         )}
                       </div>
                     </div>
